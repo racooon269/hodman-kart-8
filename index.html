@@ -18,6 +18,7 @@ body{display:grid;place-items:center;background:radial-gradient(ellipse at 50% 4
 #gateLine:after{content:'';position:absolute;top:97%;right:27%;width:4cqw;height:2.1cqw;background:var(--bubble);clip-path:polygon(0 0,100% 0,70% 100%)}
 #gateLine.reply{--bubble:#fff8e4;color:#941a13;right:58%;top:43%;white-space:normal;max-width:39cqw;text-wrap:balance;text-align:center;line-height:1.13}
 #gateLine.reply:after{right:7%;clip-path:polygon(0 0,79% 0,100% 100%)}
+#gateLine.furious{--bubble:#bd2717;color:#fff4d8}
 #gateLine.kitten{--bubble:#fff1b7;color:#85350c;right:auto;left:64%;top:48%}
 #gateLine.kitten:after{left:8%;clip-path:polygon(21% 0,100% 0,0 100%)}
 @media(min-aspect-ratio:3/5){
@@ -915,7 +916,7 @@ function place(r){
   r.tilt=p.ring?0:clamp(Math.atan((profile(r.s,r.d-span)-profile(r.s,r.d+span))*cos(r.pitch)/(2*span)),-.26,.26);
  }
 }
-function makeField(replay=false,wet=waterMode,legacyGate=false,tricks=true,seed=null,strikes=true){
+function makeField(replay=false,wet=waterMode,legacyGate=false,tricks=true,seed=null,strikes=true,temper=!replay){
  // Stable identities are used for cameras, contacts, result records and the map.
  const roster=titles.map((name,id)=>{
   const player=id===selected;
@@ -943,6 +944,8 @@ function makeField(replay=false,wet=waterMode,legacyGate=false,tricks=true,seed=
   if(tricks&&!roster.legacyGate)roster.tricks=newTricks();
  }
  roster.replay=replay;
+ roster.temper=!!(temper&&roster.plan&&strikes&&selected===0);
+ roster.missedByBoss=0;
  roster.tipped=new Map();
  roster.wake=[];
  roster.imprints=!replay?newImprints():null;
@@ -1229,6 +1232,7 @@ function advanceRace(field,input,time,pedal=1,lever=pedal){
  for(let i=0;i<field.length;i++)for(let j=i+1;j<field.length;j++)contact(field[i],field[j]);
  resolveGate(field);
  if(field.tricks)resolveTricks(field);
+ if(field.temper)updateTemper(field);
  for(const r of field){
   if(r.loops<laps*2&&r.s>=circuit.rings[r.loops%2].exit+Math.floor(r.loops/2)*circuit.L)r.loops++;
   shoulder(r);
@@ -1484,6 +1488,7 @@ function watchGate(grid){
  if(g.lap===0&&driver.s>g.s+145)g=grid.foreman=newInterlock(1);
  tickGate(grid,g,driver,driver.s>g.s+23);
 }
+const gateWarning=g=>g.fierce?78:doorWarning;
 function tickGate(grid,g,driver,clear){
  if(g.locked){
   ++g.ticks;
@@ -1492,14 +1497,15 @@ function tickGate(grid,g,driver,clear){
   else if(clear)g.opening=0;
  }else if(driver.s>=g.s-(g.trigger??doorTrigger)&&driver.s<g.s){
   g.locked=true;g.ticks=0;g.target=driver.id;
-  g.lane=driver.d<-doorPitch/2?-1:driver.d>doorPitch/2?1:0;
+  const lane=driver.d+(g.fierce?clamp(.24*driver.side,-1.4,1.4):0);
+  g.lane=lane<-doorPitch/2?-1:lane>doorPitch/2?1:0;
  }
- if(g.ticks>=doorWarning&&g.opening<17)for(const r of grid)r.beforeGate=r.s;
+ if(g.ticks>=gateWarning(g)&&g.opening<17)for(const r of grid)r.beforeGate=r.s;
 }
 // Lowering stops short of the drivers until the warning has finished.
 // A sprung release lifts the same leaf for everyone after an impact.
 function shutterDrop(g){
- return g.locked?ramp(68,doorWarning,g.ticks)*(g.opening<0?1:1-ramp(0,21,g.opening)):0;
+ return g.locked?ramp(gateWarning(g)-22,gateWarning(g),g.ticks)*(g.opening<0?1:1-ramp(0,21,g.opening)):0;
 }
 // The hanging blade clears the rotors. Contact is tested at seat height,
 // including both seats on the paired machine, with a small edge tolerance.
@@ -1525,7 +1531,7 @@ function resolveGate(grid){
  }
 }
 function resolveLeaf(grid,g){
- if(!g.locked||g.ticks<doorWarning||g.opening>=17)return;
+ if(!g.locked||g.ticks<gateWarning(g)||g.opening>=17)return;
  const stop=g.s-1.42;
  // Resolve all contacts in the same tick before releasing the latch. A
  // machine already beyond the shutter is never pulled back into it.
@@ -1577,22 +1583,27 @@ function armTricks(cars){
    if(giantMove(g))windStrike(g,m);
    if(g.kind==='reel'){
     // Aim once. Steering or braking after the warning changes the outcome.
-    const aim=clamp(m.d,-3.3,3.3);
+    const aim=clamp(m.d+(g.fierce?clamp(m.side*.31,-1.55,1.55):0),-3.3,3.3);
+    if(g.fierce){
+     g.wait=max(.22,g.wait-.14);
+     g.crossing=mix(g.crossing,g.trigger/clamp(m.speed,23,36),.65);
+    }
     g.rollSpeed=clamp((reelStart-g.side*aim)/(g.crossing-g.wait),4.4,10.6);
    }
   }
  }
  for(const r of cars)r.beforeRig=r.s;
 }
-// The hook releases the load after 1.1 s. The same 60 Hz clock drives
+// The hook releases at the warning. The same 60 Hz clock drives
 // the rope, solid cargo, jet front and impacts, including in ghost races.
-const cargoLift=g=>9.6*(1-ramp(.06,1.1,g.age));
-const jetEnd=g=>g.end??(g.lap?2.64:2.41);
+const cargoTick=g=>g.fierce?56:66;
+const cargoLift=g=>9.6*(1-ramp(.06,cargoTick(g)/60,g.age));
+const jetEnd=g=>(g.end??(g.lap?2.64:2.41))+(g.fierce?.48:0);
 const reelStart=12.4,reelR=1.41;
 const reelD=g=>g.side*(reelStart-(g.rollSpeed||0)*max(0,g.age-g.wait));
 const reelClear=g=>g.side*reelD(g)<-10.6;
 function jetLength(g){
- return ramp(.34,.91,g.age)*(1-ramp(jetEnd(g)-.28,jetEnd(g),g.age));
+ return ramp(g.fierce?.21:.34,g.fierce?.72:.91,g.age)*(1-ramp(jetEnd(g)-.28,jetEnd(g),g.age));
 }
 const jetSource=9.35,jetReach=15.1;
 function rigContact(g,r){
@@ -1677,9 +1688,12 @@ function windStrike(g,m){
  const cruise=jump?25.1:g.zone==='finish'?25:g.zone==='slab'?27:29.6;
  const speed=clamp(m.speed,cruise-1.6,cruise+2.6);
  const arrival=g.trigger/mix(cruise,speed,jump?.19:.45);
- g.aim=clamp(m.d+clamp(m.side*.22,-.95,.95),-4.1,4.1);
+ // Read the drift once. The mark stays put throughout the telegraph.
+ const lead=g.fierce?clamp(m.side*.36,-1.65,1.65):clamp(m.side*.22,-.95,.95);
+ g.aim=clamp(m.d+lead,-4.1,4.1);
  g.landTick=Math.round(max(1.38,arrival-(boot?.113:.096))*60);
- g.releaseTick=g.landTick+(boot?30:23);
+ if(g.fierce)g.landTick=max(83,g.landTick-9);
+ g.releaseTick=g.landTick+(boot?30:23)+(g.fierce?12:0);
  g.endTick=g.releaseTick+32;
 }
 function strikeContact(g,r){
@@ -1819,6 +1833,30 @@ function installAmbushes(cars,seed,strikes){
  cars.tricks=plan.filter(g=>g.kind!=='gate');
  cars.noGate={...newInterlock(2),s:finish+1000,kind:'empty'};
  cars.foreman=gateFor(cars,cars[selected]);
+}
+
+// Apply the result once, after both collision solvers. Live races and
+// their ghosts each have their own counters. No camera or audio dependency.
+function updateTemper(cars){
+ for(const g of cars.plan){
+  if(g.target!==0||!g.outcome||g.reactionTicks!==0||g.counted)continue;
+  g.counted=true;
+  const before=cars.missedByBoss;
+  if(g.outcome==='pass')cars.missedByBoss++;
+  else if(before>=2)cars.missedByBoss=0;
+  g.wipe=g.outcome==='pass'&&before===1;
+  for(const later of cars.plan){
+   if(later.locked||later.s<=g.s)continue;
+   later.fierce=cars.missedByBoss>=2;
+   later.irritated=cars.missedByBoss===1;
+   // Move the hanging load while it is still off screen. Keep the
+   // right bypass and the jump open. Never retarget a falling load.
+   if(later.kind==='bricks'){
+    later.restD??=later.d;
+    later.d=later.restD+(later.fierce?.85:0);
+   }
+  }
+ }
 }
 // Keep the previous ordinary start across menu changes, retries and reloads.
 // A ghost challenge bypasses this draw and reuses the recorded seed.
@@ -10152,7 +10190,8 @@ const workRigs=(()=>{
   const lift=cargoLift(g);
   if(pass!==2){
    draw(truss,mount);
-   const h=lift+12.7*ramp(1.11,1.88,g.age);
+   const drop=cargoTick(g)/60;
+   const h=lift+12.7*ramp(drop+.01,drop+.78,g.age);
    draw(beam,combine(mount,transform(0,h,0)));
    draw(cable,combine(mount,stretchV(transform(0,h+6.13,0),1,15.1-h,1)));
   }
@@ -10680,7 +10719,7 @@ const foremanVoice=(()=>{
  // replies as the portrait slides out. Nothing here changes the race RNG.
  const delay=g=>g.meowIndex!=null?bank[g.meowIndex].env.length+1:5;
  const replyAt=g=>delay(g)+take(g).env.length+1;
- const duration=g=>replyAt(g)+12;
+ const duration=g=>g.wipe?220:replyAt(g)+12;
  function cue(f){
   const g=f.reacting;
   if(!g)return null;
@@ -10758,7 +10797,11 @@ const foremanExpression=(()=>{
   const rise=quiet?1:ramp(1,miss?12:16,n);
   const end=g.outcome?foremanVoice.duration(g):0;
   const hold=1-ramp(end-20,end,n);
-  const anger=miss?rise*hold:0,smile=hit?rise*hold:0;
+  const fury=g.fierce?1:g.irritated?.19:0;
+  const cool=hit?1-ramp(0,23,n):1;
+  const temper=g.wipe?mix(.19,1,ramp(0,40,n)):miss?max(fury,.23*rise):fury;
+  const flush=temper*cool;
+  const anger=max((g.wipe?.48:fury*.62)*cool,miss?rise*hold:0),smile=hit?rise*hold:0;
   // Mouth opens one tick ahead of the sound. The head and shoulders
   // answer the stronger pulses later on each exhalation.
   let jaw=0,bounce=0,lift=0,shake=0;
@@ -10769,7 +10812,7 @@ const foremanExpression=(()=>{
     jaw=strength(1)*(hit?1:.76);
     if(hit)bounce=(strength(-1)+2*strength(-4)+strength(-7))*.25;
    }
-   if(miss){
+   if(miss&&!g.wipe){
     // When the cat chirps first, the giant is already stepping back
     // during the last shake. Ease the fist down over the longer stride.
     const fall=g.meowIndex!=null?43:35;
@@ -10791,7 +10834,8 @@ const foremanExpression=(()=>{
    // A quick flinch precedes the scowl. Keep tracking behind the lids.
    blink=max(blink*(1-ramp(0,4,n)),blinkAt(n-(miss?0:47)),blink*ramp(64,78,n));
   }
-  return {blink,anger,smile,jaw,bounce,lift,shake:shake*lift};
+  if(g.wipe&&!quiet)blink=max(blink,ramp(80,90,n)*(1-ramp(113,128,n)));
+  return {blink,anger,smile,jaw,bounce,lift,shake:shake*lift,flush};
  }
  // The lip seam on the three-quarter face is curved. Use the same
  // coordinates on the mesh and in the mouth shader, including mirrors.
@@ -10858,11 +10902,11 @@ const foremanExpression=(()=>{
  }
  `;
  // At contact the physical giant is already above the chase camera.
- // The operator with the remote is still in view and never gets a cut-in.
+ // Bring the operator with the remote into the same lens for the wipe.
  function closeup(p){
   if(p.id!==0||viewing>=0||mode!=='running')return;
   const g=foremanVoice.current(field);
-  if(giantMove(g))return g;
+  if(giantMove(g)||g?.wipe)return g;
  }
  return {sample,vertex,mouth,closeup};
 })();
@@ -11230,6 +11274,115 @@ const giantStrike=(()=>{
  return {show,prepare,shadows,track,parts:{fist,arm,elbow,jacket,bone}};
 })();
 
+// Close lens, in the same local units as the head mesh. Lifting, moving
+// aside and replacing the hard hat are three distinct arcs. The curled
+// fingers and the visor share a frame for the entire grip.
+const foremanTemper=(()=>{
+ function sample(g){
+  const n=reduceMotion.matches?103:g.reactionTicks;
+  const span=(a,b,c,d)=>ramp(a,b,n)*(1-ramp(c,d,n));
+  const reach=span(5,28,187,209),lift=span(28,57,162,187);
+  const side=span(48,81,135,170),off=ramp(.015,.22,lift);
+  const press=span(65,86,125,146),sweep=ramp(84,123,n);
+  const bow=span(59,96,118,156);
+  const nod=span(0,14,14,33)+.67*span(171,187,187,201);
+  const settle=span(181,187,187,195);
+  const hat=combine(transform(209*side,90+133*lift-213*side-4*settle,28+105*side,
+   -.43*side,.10*side-.065*lift,-.80*side-.08*lift),transform(0,-90,-28));
+  // The thumb slips under the brim. Clear the face on the release.
+  const free=1-reach;
+  const grip=combine(hat,transform(110*free,-367*free,45*sin(PI*free),.27*free,.12*free,-.48*free));
+  // Raise the second wrist outside the cheek. The finger pads follow
+  // the curve of the forehead from his left to his right temple.
+  const up=span(50,81,126,155);
+  const x=mix(-218,-8,press)-95*sweep*press;
+  const y=mix(-281,47,up)+.17*(x+8)*press+14*sin(PI*up);
+  const z=110+44*(1-press)-42*sweep*press;
+  const palm=transform(x,y,z,-.75*sweep*press,-.02,.16+.55*(1-up)+.09*sweep);
+  const bead=span(54,73,81,89);
+  const k=.00216-.00042*lift;
+  const neck=stretchV(transform(-.025-.066*side,-.07-.112*lift+.13*side-.015*nod,-.04,.104,.03,-.103),k,k,k);
+  const pose=giantMotion.headAt(giantMotion.pivot,-.055*nod+.096*bow,.08*nod+.16*bow,-.066*bow+.057*side);
+  return {neck,pose,hat,grip,palm,bead,off,side,lift,reach,sweep};
+ }
+ const hair=mesh(()=>{
+  // Short, side-swept fringe. Vary the tips around one continuous dome,
+  // so that no row of separate locks shows when he bows his head.
+  const cuts=74,rings=14;
+  function p(i,j){
+   const f=j/rings,u=TAU*(i%cuts)/cuts,a=u-.27*(1-f)**2+.028*sin(3*u);
+   const x=sin(a),z=cos(a),v=f*PI*.5;
+   const tip=sin(5.4*(i%cuts))+sin(2.83*(i%cuts))*.9;
+   const R=cos(v)*(1+.058*sin(PI*f))+.009*tip*(1-f);
+   const base=50+14*x+5*sin(3*a)-6*max(z,0)+4.2*tip;
+   const h=mix(base,121,sin(v))+.04*(1-f)*x*98;
+   return [[x*105*R+2,h,z*104*R-5],[x*cos(v),sin(v)-.17*R,z*cos(v)]];
+  }
+  for(let i=0;i<cuts;i++)for(let j=0;j<rings;j++){
+   const a=p(i,j),b=p(i+1,j),c=p(i+1,j+1),d=p(i,j+1);
+   const col=['322016','39251b','41291b','362215','39231a','42281b','301c13'][i%7];
+   for(const [v,n] of [a,b,c,a,c,d])vertex(v,n,col);
+  }
+ });
+ // Rolled fingertips, knuckles and short nails. The hand holding the
+ // helmet is fixed to the lip. The open hand has a separate wrist.
+ function digit(a,b,c,r){
+  rod(...a,...b,r,'ce8053',10);
+  ball(...b,r,r,r,'d38a5d',10,7);
+  rod(...b,...c,r*.91,'da8e60',10);
+  ball(...c,r*.91,r*.91,r*.91,'e29c6e',10,7);
+ }
+ const gripHand=mesh(()=>{
+  ball(89,67,151,35,32,18,'c87a4b',17,12);
+  ball(102,45,146,26,23,19,'b56a42',14,10);
+  for(let i=0;i<4;i++){
+   const x=59+i*14,y=94-Math.pow(i-1.6,2)*2.5,z=155-i*i*1.67;
+   digit([x+9,69,z+1],[x,y,z],[x-3,y+8,z-21],7.9);
+  }
+  digit([74,59,147],[53,57,140],[49,63,122],10);
+ });
+ const sweepHand=mesh(()=>{
+  ball(-7,0,0,38,30,17,'cb7a4d',19,12);
+  ball(-33,-4,0,23,21,17,'ba6a42',15,9);
+  for(let i=0;i<4;i++){
+   const y=20.8-i*13.8,x=[54,61,57,47][i];
+   digit([9,y,0],[x-20,y+i*.5,2],[x,y+i-1,-1],7.5-i*.32);
+   ball(x-2,y+i-1,5,6.6,4.7,1.8,'edab83',10,6);
+  }
+  digit([-16,-16,1],[6,-34,-2],[27,-35,-10],9);
+ });
+ const sweat=mesh(()=>{
+  ball(0,0,0,5.7,9,4.8,'9fd3e6',12,9);
+  ball(-1,3,3,2.4,4,2.2,'f5ffff',10,6);
+ });
+ // Lift the working shoulder to keep the elbow bent at the crest.
+ function shoulder(m,side){
+  const reach=side>0?m.lift:0;
+  return [side*130,-219+45*reach,-36+16*reach];
+ }
+ function drawArms(m,coat){
+  const {bone,elbow,arm,jacket}=giantStrike.parts;
+  const skull=combine(m.neck,m.pose);
+  function hand(side,model,mat,w){
+   const root=shoulder(m,side);
+   const wrist=giantMotion.point(combine(m.pose,mat),...w);
+   const bend=giantMotion.joint(root,wrist,[side,-.5,.24],205,192);
+   gl.uniform1f(coat.solidPart,1);
+   bone(jacket,m.neck,root,bend,coat,29);
+   gl.uniform1f(coat.solidPart,2);
+   draw(elbow,combine(m.neck,stretchV(transform(...bend),26,26,26)),coat);
+   bone(arm,m.neck,bend,wrist,coat,21);
+   gl.uniform1f(coat.solidPart,1);
+   draw(model,combine(skull,mat),coat);
+  }
+  hand(1,gripHand,m.grip,[105,43,146]);
+  hand(-1,sweepHand,m.palm,[-36,-5,0]);
+  if(m.bead>0)draw(sweat,combine(skull,stretchV(transform(15,48-9*m.bead,101),m.bead,m.bead,m.bead)),coat);
+  gl.uniform1f(coat.solidPart,0);
+ }
+ return {sample,drawArms,hair,shoulder};
+})();
+
 // Gromov. Closed transverse sections laid out against the first supplied
 // plate. Units in this local rig are reference pixels, +Z towards the driver.
 // The face, cap, neck, arms, hand and pressing finger have separate volumes.
@@ -11250,7 +11403,7 @@ const foreman=(()=>{
  uniform mat4 model;
  uniform float mirror,solidPart;
  uniform vec4 inset;
- varying vec3 P,N;
+ varying vec3 P,N,plate;
  varying vec4 skin;
  `+project+foremanExpression.vertex+`
  void main(){
@@ -11262,16 +11415,16 @@ const foreman=(()=>{
    n/=max(norm2,vec3(.0000001));
   }
   N=normalize(mat3(model)*n);
-  skin=tint;
+  plate=point;skin=tint;
   gl_Position=inset.z<0.?vec4(point,1.):project(mirror>.5?reflectRoad(P):P);
  }`,`precision highp float;
  uniform sampler2D uniformMap;
  uniform vec3 eye;
- uniform float mirror,light,fade,solidPart;
+ uniform float mirror,light,fade,solidPart,flush,exposed;
  uniform vec4 deck;
  uniform vec4 inset;
  varying vec4 skin;
- varying vec3 P,N;
+ varying vec3 P,N,plate;
  `+foremanGaze.shader+foremanExpression.mouth+`
  void main(){
   if(inset.z!=0.){
@@ -11291,7 +11444,29 @@ const foreman=(()=>{
   if(fade>0.&&fract(dot(mod(gl_FragCoord.xy,4.),vec2(.375,.6875)))<fade)discard;
   vec3 n=normalize(N),v=normalize(eye-P);
   vec3 albedo=texture2D(uniformMap,skin.xy).rgb;
-  if(skin.w<-.5)albedo=mouthColour(eyeColour(albedo,skin.xy),skin.xy);
+  if(exposed<0.){
+   // The original photograph includes a strip of the wearer's hair
+   // just inside the rim. Use the dark suspension band when lifted.
+   vec2 uv=skin.xy*vec2(512.,1024.)+vec2(256.,320.);
+   float inner=uv.y-465.-.00152*(uv.x-657.)*(uv.x-657.);
+   albedo=mix(albedo,vec3(.21,.149,.112)+.032*n.z,-exposed*smoothstep(-1.,4.,inner));
+  }
+  if(skin.w<-.5){
+   // Warm the cheekbones, nose and forehead. Keep the whites of his eyes
+   // and the line of his mouth intact, even at full strength.
+   vec2 q=plate.xy;
+   float hairline=q.y-.19*q.x;
+   float scalp=exposed*smoothstep(42.,57.,hairline);
+   albedo=mix(albedo,vec3(.236,.14,.088),scalp);
+   vec2 l=(q-vec2(-62.,-52.))/vec2(28.,24.);
+   vec2 r=(q-vec2(25.,-44.))/vec2(50.,33.);
+   float cheek=exp(-dot(l,l))+exp(-dot(r,r));
+   float skinTone=smoothstep(.20,.46,albedo.r)*smoothstep(.06,.17,albedo.r-albedo.b);
+   float brow=smoothstep(4.,25.,hairline)*(1.-smoothstep(31.,53.,hairline));
+   float heat=flush*min(1.,.39+.64*cheek+.24*brow)*skinTone;
+   albedo+=heat*vec3(.158,-.458*albedo.g,-.361*albedo.b);
+   albedo=mouthColour(eyeColour(albedo,skin.xy),skin.xy);
+  }
   float sun=clamp(dot(n,vec3(.54,.77,-.34)),0.,1.);
   float side=max(0.,dot(n,vec3(-.84,.48,.21)));
   float edge=pow(1.-clamp(dot(n,v),0.,1.),3.);
@@ -11306,7 +11481,7 @@ const foreman=(()=>{
   col=mix(col,vec3(.8,.74,.65),.115*smoothstep(29.,92.,length(eye-P)));
   if(mirror>.5)col*=.76;
   gl_FragColor=vec4(col,1.);
- }`,['model','uniformMap','mirror','light','fade','sight','mood','jaw','inset','solidPart']);
+ }`,['model','uniformMap','mirror','light','fade','sight','mood','jaw','inset','solidPart','flush','exposed']);
  // Control rows: elevation on plate, silhouette limits, axial centre and depth.
  // The back turns into the edge colour of the same cloth, helmet or hair.
  function shape(fn){
@@ -11373,6 +11548,8 @@ const foreman=(()=>{
   });
   loft([[517,700,700,9,0],[521,689,707,9,8],[533,678,712,12,17],[554,674,712,17,20],
    [571,678,703,19,17],[587,681,696,18,12],[591,690,690,19,0]],{cuts:30,step:3});
+ });
+ const helmet=shape(loft=>{
   // Separate hard-hat dome and projecting brim. The brim slopes towards the ear.
   loft([[358,597,597,-18,0],[360,579,619,-17,27],[367,559,641,-15,53],[376,540,656,-13,70],
    [391,522,674,-11,91],[408,510,686,-8,104],[430,498,699,-7,115],[451,493,707,-6,121],
@@ -11554,7 +11731,7 @@ const foreman=(()=>{
   // Keep the entire remote above the right-hand arrow on short screens.
   const ratio=lens[3]/lens[2],fit=min(1,.452/ratio);
   const depth=2.2,scale=depth*fit*(.00143+.00014*reach+.00013*near)/lens[2];
-  const slide=quiet?0:.60*(1-presence(field[selected]));
+  const slide=quiet?0:.60*(1-presence(field[selected]))+(g.wipe?.63*ramp(0,8,g.reactionTicks):0);
   const x=.714+.28*(1-fit)-.117*reach-.089*near+.031*aim+.026*miss-.043*nod+slide;
   const roomForCaption=(.053+.091*ramp(.455,.56,ratio))*max(m.anger,m.smile);
   const y=.707+.018*(1-fit)-.042*reach-.026*near+(quiet?0:.006*sin(now*2.7))-.025*dip-.055*nod-roomForCaption;
@@ -11584,13 +11761,24 @@ const foreman=(()=>{
   return max(linger,approach*ramp(-32,-21,gap));
  }
  let litPose;
- function drawFace(skull,actor){
+ function drawFace(skull,actor,gesture=null){
   const gaze=reduceMotion.matches?null:actor.sight;
   const m=foremanExpression.sample(actor);
   gl.uniform3f(coat.mood,m.blink,m.anger,m.smile);
   gl.uniform1f(coat.jaw,m.jaw);
   gl.uniform2f(coat.sight,gaze?.x??-.18,gaze?.y??.092);
+  gl.uniform1f(coat.flush,m.flush);
+  gl.uniform1f(coat.exposed,gesture?.off||0);
   draw(head,skull,coat);
+  gl.uniform1f(coat.exposed,0);
+  if(gesture?.off){
+   gl.uniform1f(coat.solidPart,1);
+   draw(foremanTemper.hair,skull,coat);
+   gl.uniform1f(coat.solidPart,0);
+  }
+  if(gesture)gl.uniform1f(coat.exposed,-gesture.off);
+  draw(helmet,gesture?combine(skull,gesture.hat):skull,coat);
+  if(gesture)gl.uniform1f(coat.exposed,0);
  }
  const backing=mesh(()=>quad([-1,-1,.99],[1,-1,.99],[1,1,.99],[-1,1,.99],[0,0,1],'000000'));
  function reaction(p){
@@ -11600,8 +11788,8 @@ const foreman=(()=>{
   const end=foremanVoice.duration(g),m=foremanExpression.sample(g);
   const slide=quiet?0:1-ramp(0,9,age)+ramp(end-15,end,age);
   if(slide>=1)return;
-  const w=canvas.width,h=canvas.height,size=Math.round((hit?.296:.34)*w),radius=size/2;
-  const left=Math.round(w*(.976+.37*slide))-size,bottom=h-size-Math.round(.256*w);
+  const w=canvas.width,h=canvas.height,size=Math.round((g.wipe?.424:hit?.296:.34)*w),radius=size/2;
+  const left=Math.round(w*(.976+(g.wipe?.453:.37)*slide))-size,bottom=h-size-Math.round(.256*w);
   // Independent short lens after the world pass. Reset only this corner's
   // depth, keeping the chase view, track reflections and controls intact.
   gl.viewport(left,bottom,size,size);gl.enable(gl.SCISSOR_TEST);
@@ -11614,26 +11802,33 @@ const foreman=(()=>{
   gl.uniform4f(coat.inset,left+radius,bottom+radius,-radius,hit?1:0);
   draw(backing,transform(),coat);
   gl.uniform4f(coat.inset,left+radius,bottom+radius,radius,0);
-  const s=quiet?null:g.sight;
-  const nod=quiet?0:ramp(1,14,age)*(1-ramp(14,32,age));
-  const k=hit?.00337:.00293;
-  const base=stretchV(transform(.123*m.lift,.019*m.bounce,0,.096+.25*(s?.body||0)-.05*m.shake,.014,-.184),k,k,k);
-  const neck=combine(base,transform(7,19,-42));
-  const angle=.29*(s?.yaw||0)+(hit?.042:-.069)*nod-.038*m.shake;
-  const nodAngle=.24*(s?.pitch||0)+(hit?.096:-.075)*nod-.182*m.bounce+.053*m.shake;
-  const skull=combine(neck,giantMotion.headAt(giantMotion.pivot,angle,nodAngle,(hit?-.046:.047)*nod));
-  draw(body,neck,coat);drawFace(skull,g);
-  if(m.lift>0){
-   // The same work glove as the passive hand in the road view.
-   const {fist,arm,bone}=giantStrike.parts;
-   const wrist=[-.264-.027*m.shake,-.736+.554*m.lift+.071*m.shake,.21+.037*m.shake];
-   const elbow=[-.26,-.87,-.08];
-   gl.uniform1f(coat.solidPart,2);
-   bone(arm,transform(),elbow,wrist,coat,.093);
-   gl.uniform1f(coat.solidPart,1);
-   const palm=transform(...wrist,-.23+.16*m.shake,.204+.27*m.shake,PI-.18+.19*m.shake);
-   draw(fist,stretchV(palm,.105,.105,.105),coat);
-   gl.uniform1f(coat.solidPart,0);
+  if(g.wipe){
+   const gesture=foremanTemper.sample(g);
+   draw(body,gesture.neck,coat);
+   drawFace(combine(gesture.neck,gesture.pose),g,gesture);
+   foremanTemper.drawArms(gesture,coat);
+  }else{
+   const s=quiet?null:g.sight;
+   const nod=quiet?0:ramp(1,14,age)*(1-ramp(14,32,age));
+   const k=hit?.00337:.00293;
+   const base=stretchV(transform(.123*m.lift,.019*m.bounce,0,.096+.25*(s?.body||0)-.05*m.shake,.014,-.184),k,k,k);
+   const neck=combine(base,transform(7,19,-42));
+   const angle=.29*(s?.yaw||0)+(hit?.042:-.069)*nod-.038*m.shake;
+   const nodAngle=.24*(s?.pitch||0)+(hit?.096:-.075)*nod-.182*m.bounce+.053*m.shake;
+   const skull=combine(neck,giantMotion.headAt(giantMotion.pivot,angle,nodAngle,(hit?-.046:.047)*nod));
+   draw(body,neck,coat);drawFace(skull,g);
+   if(m.lift>0){
+    // The same work glove as the passive hand in the road view.
+    const {fist,arm,bone}=giantStrike.parts;
+    const wrist=[-.264-.027*m.shake,-.736+.554*m.lift+.071*m.shake,.21+.037*m.shake];
+    const elbow=[-.26,-.87,-.08];
+    gl.uniform1f(coat.solidPart,2);
+    bone(arm,transform(),elbow,wrist,coat,.093);
+    gl.uniform1f(coat.solidPart,1);
+    const palm=transform(...wrist,-.23+.16*m.shake,.204+.27*m.shake,PI-.18+.19*m.shake);
+    draw(fist,stretchV(palm,.105,.105,.105),coat);
+    gl.uniform1f(coat.solidPart,0);
+   }
   }
   gl.uniform4f(coat.inset,0,0,0,0);
   gl.bindTexture(gl.TEXTURE_2D,null);gl.viewport(0,0,w,h);
@@ -11688,6 +11883,7 @@ const foreman=(()=>{
    const shift=combine(transform(q.x,q.y,q.z,-q.a),transform(-pos.x,-pos.y,-pos.z));
    draw(booth,combine(shift,boothFrame));
   }
+  if(actor().wipe&&(reduceMotion.matches||actor().reactionTicks>=8))return;
   const opacity=presence(p);
   if(!opacity)return;
   const fade=reduceMotion.matches?1-opacity:0;
@@ -11722,7 +11918,7 @@ const foreman=(()=>{
  const redLight=mesh(()=>glow(0,0,0,.58,.47,.53,.42,'ff2308!'));
  const greenLight=mesh(()=>glow(0,0,0,.49,.39,.45,.27,'7aff16!'));
  function lights(p){
-  if(giantMove(actor()))return;
+  if(giantMove(actor())||actor().wipe)return;
   const intensity=presence(p);
   if(!intensity)return;
   const {device,press,scale,close,lens}=litPose;
@@ -11738,7 +11934,7 @@ const foreman=(()=>{
   gl.uniform1f(haze.strength,1);
   if(close!==lens)gl.uniform4fv(haze.lens,lens);
  }
- return {advance,drawBody,lights,pose,presence,reaction,actor,parts:{base:body,skull:head,hand:grip,index:finger,device:handset}};
+ return {advance,drawBody,lights,pose,presence,reaction,actor,parts:{base:body,skull:head,helmet,hand:grip,index:finger,device:handset}};
 })();
 
 const sideSeat=mesh(()=>{
@@ -12002,7 +12198,8 @@ const raceTape=(()=>{
   // seed zero. A new best set against a v4 challenge remains a v4 replay.
   const analog=events.some(([,s])=>s%axis%31||Math.floor(s%range/axis)%31);
   const seed=field.seed;
-  const out=[waterMode?9:8,(analog?128:0)+(seed==null?24:field.strikes?120:56)+selected+(cupMode?4:0)];
+  // Header 10/11 enables temper. Versions 8/9 retain their exact attack timing.
+  const out=[(waterMode?9:8)+(field.temper?2:0),(analog?128:0)+(seed==null?24:field.strikes?120:56)+selected+(cupMode?4:0)];
   if(seed!=null)out.push(seed>>>24,seed>>>16&255,seed>>>8&255,seed&255);
   function put(n){
    while(n>=128){out.push((n&127)|128);n>>>=7}
@@ -12032,7 +12229,8 @@ const raceTape=(()=>{
    let pos=0,check=0;
    for(let i=0;i<end;i++)check=(check*251+arr.charCodeAt(i))%65521;
    const wet=token.startsWith('W8-');
-   if(arr.charCodeAt(pos++)!==(wet?9:8)||check!==arr.charCodeAt(end)*256+arr.charCodeAt(end+1))return;
+   const version=arr.charCodeAt(pos++),temper=version===(wet?11:10);
+   if((!temper&&version!==(wet?9:8))||check!==arr.charCodeAt(end)*256+arr.charCodeAt(end+1))return;
    const flags=arr.charCodeAt(pos++);
    const analog=!!(flags&128);
    if(![0,8,24,56,120].includes(flags&120))return;
@@ -12064,12 +12262,13 @@ const raceTape=(()=>{
     const state=analog?code:stateOf(code%3-1,Math.floor((code%9)/3)-1)+(code>=9?range:0);
     changes.push([tick,state]);
    }
-   if(changes.length)return {wet,seed,strikes:!!(flags&64),id:flags&3,cup:!!(flags&4),legacyGate:!(flags&8),tricks:!!(flags&16),seconds,changes};
+   if(temper&&((flags&120)!==120||(flags&3)!==0))return;
+   if(changes.length)return {wet,seed,temper,strikes:!!(flags&64),id:flags&3,cup:!!(flags&4),legacyGate:!(flags&8),tricks:!!(flags&16),seconds,changes};
   }catch{}
  }
  function create(tape){
   if(!tape||tape.id!==selected||tape.cup!==cupMode)return null;
-  const cars=makeField(true,tape.wet,tape.legacyGate,tape.tricks,tape.seed,tape.strikes);
+  const cars=makeField(true,tape.wet,tape.legacyGate,tape.tricks,tape.seed,tape.strikes,tape.temper);
   return {cars,driver:cars[selected],tape,tick:0,index:0,state:0};
  }
  function step(g){
@@ -12102,7 +12301,7 @@ function downloadDuel(){
  if(!lastTape||!/^[KW]8-[\w-]+$/.test(lastTape))return;
  // Use the clean template and the original embedded assets. Never serialize
  // the live DOM, form entries, other records or the player's preferences.
- const [head,tail]=["<!doctype html>\n<html lang=\"ru\"><head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no\">\n<meta name=\"theme-color\" content=\"#180f15\">\n<meta name=\"description\" content=\"HODMAN Kart 8. Пока строится «Вахта-центр», проведи Михалыча и Рыжего через шесть засад прораба. Две мёртвые петли, две насыпи, открытые обочины и четыре экипажа.\">\n<link rel=\"icon\" href=\"data:,\">\n<title>HODMAN Kart 8 · Вахта-центр</title>\n<style>\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;touch-action:none}\nhtml,body{height:100%;margin:0;overflow:hidden;background:#171318;color:#fff7e8;font-family:Arial,sans-serif}\nbody{display:grid;place-items:center;background:radial-gradient(ellipse at 50% 40%,#4a2923,transparent 58%),repeating-linear-gradient(124deg,#161419 0 15px,#151317 15px 28px)}\n[hidden]{display:none!important}\n#kart{width:min(100vw,64vh);height:100%;height:100dvh;width:min(100vw,64dvh);position:relative;overflow:hidden;isolation:isolate;box-shadow:0 0 9em #070408;container-type:inline-size;--top:max(2.6cqw,env(safe-area-inset-top));--safe:max(4cqw,env(safe-area-inset-bottom))}\n#gl,#speed,#vignette{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}\n#vignette{background:linear-gradient(#1b0d1733,transparent 11%,transparent 71%,#1b091959 98%),radial-gradient(ellipse at 50% 50%,transparent 53%,#220b0f1c)}\n#gateLine{position:absolute;top:calc(var(--top) + 14.2cqw);right:3.1cqw;pointer-events:none;white-space:nowrap;--bubble:#ffe167;color:#321b11;background:var(--bubble);border-radius:3cqw;font-size:3.86cqw;padding:1.75cqw 2.45cqw;filter:drop-shadow(0 .55cqw .65cqw #26110ee0)}\n#gateLine:after{content:'';position:absolute;top:97%;right:27%;width:4cqw;height:2.1cqw;background:var(--bubble);clip-path:polygon(0 0,100% 0,70% 100%)}\n#gateLine.reply{--bubble:#fff8e4;color:#941a13;right:58%;top:43%;white-space:normal;max-width:39cqw;text-wrap:balance;text-align:center;line-height:1.13}\n#gateLine.reply:after{right:7%;clip-path:polygon(0 0,79% 0,100% 100%)}\n#gateLine.kitten{--bubble:#fff1b7;color:#85350c;right:auto;left:64%;top:48%}\n#gateLine.kitten:after{left:8%;clip-path:polygon(21% 0,100% 0,0 100%)}\n@media(min-aspect-ratio:3/5){\n #gateLine:not(.reply){right:21.5%;font-size:3.18cqw;padding:1.75cqw 1.65cqw}\n #gateLine:not(.reply):after{top:48%;right:-2.3cqw;clip-path:polygon(0 0,100% 100%,0 87%)}\n #timing:has(~ #gateLine:not([hidden],.reply)) #gap{font-size:3.1cqw;max-width:44cqw;overflow:hidden;text-overflow:ellipsis}\n}\n#speed{opacity:0;background:repeating-conic-gradient(from 13deg at 50% 38%,#fff7c853 0 .45deg,transparent 1deg 8.86deg);mask-image:radial-gradient(ellipse,transparent 58%,#000 85%);transition:opacity .16s}\n#kart.hot #speed{opacity:.94}\n#kart.hit:after{content:'';position:absolute;pointer-events:none;inset:0;box-shadow:inset 0 0 9cqw #ff491a8c}\nbutton{color:inherit;appearance:none;border:0;cursor:pointer;font:inherit;background:none;padding:0;display:grid;place-items:center;touch-action:none}\nbutton:focus-visible{outline:3px solid #fff;outline-offset:3px}\nsvg{display:block;width:1em;height:1em;fill:currentColor}\n.heavy,.display{font-weight:1000;font-family:\"Arial Black\",\"Segoe UI Black\",Arial,sans-serif;letter-spacing:-.043em;font-style:italic;line-height:1}\n#bar{position:absolute;top:var(--top);left:3.3%;right:3.3%;display:flex;align-items:center;gap:2.5cqw;z-index:5}\n#bar{justify-content:flex-end}\n#brand{display:flex;align-items:center;gap:2cqw;flex:1;font-size:6.25cqw;filter:drop-shadow(0 3px 3px #1a080bba);transform:skewX(-4deg);letter-spacing:-.065em}\n#brand i{background:linear-gradient(90deg,#eb2816 0 25%,transparent 25% 36%,#fa371c 36% 61%,transparent 61% 72%,#fc422c 72%);height:4.7cqw;width:5.7cqw;transform:skewX(-13deg);margin-left:.5cqw}\n#brand em{font-size:.84em;color:#ffcb33;margin-left:-.6cqw}\n.utility{height:10cqw;width:10cqw;min-height:34px;min-width:34px;font-size:5.4cqw;border:1px solid #ffecd583;border-radius:33%;background:linear-gradient(#352621dd,#160f18e6);box-shadow:0 2px 6px #130e1555,inset 0 1px 2px #fff3}\n#sound[aria-pressed=true] .off,#sound[aria-pressed=false] .on{display:none}\n#hud{flex:1;align-items:center;gap:3.2cqw;display:flex}\n.plate{min-width:22cqw;height:12.4cqw;padding:0 1.8cqw;transform:skewX(-10deg);border-radius:3cqw;border:.43cqw solid #fff4d29e;box-shadow:inset 0 .45cqw .47cqw #fff4,inset 0 -.84cqw 1cqw #0f04165e,0 .75cqw 1.1cqw #0006;display:flex;align-items:center;justify-content:center;gap:.6cqw;background:linear-gradient(#403335,#140f18);font-size:5.8cqw}\n.plate b{font-size:1.75em;color:#ffde40;text-shadow:0 .35cqw .2cqw #461211}\n.plate svg{font-size:5.1cqw;transform:skewX(8deg)}\n.rank{background:linear-gradient(#df160c 0,#990b0b 48%,#7b0811 49%,#b81712);min-width:26cqw}\n#progress{height:1.59cqw;background:#241622;flex:1;position:relative;border-radius:6cqw;box-shadow:0 0 0 .45cqw #1c1114,0 .35cqw .8cqw #000b}\n#progress:before{content:'';position:absolute;inset:.21cqw 0;background:#ffecd2;opacity:.8}\n#fill{position:absolute;height:100%;left:0;top:0;background:#ffb318;border-radius:2cqw}\n#dot{position:absolute;left:0;top:50%;transform:translate(-50%,-50%);width:3.4cqw;height:3.4cqw;background:#ff2713;border:.48cqw solid #ffd745;border-radius:50%;box-shadow:0 0 .7cqw #3d1616}\n#progress svg{position:absolute;right:-2.3cqw;top:-2.6cqw;font-size:6.5cqw;filter:drop-shadow(0 .31cqw .24cqw #100305)}\n#lapBox{min-width:20.6cqw;font-size:5.1cqw}\n#lapBox b{font-size:1.61em}\n#foot{position:absolute;bottom:0;left:0;right:0;text-align:center;padding:12cqw 6cqw var(--safe);background:linear-gradient(transparent,#140d13ae 29%,#140d13f7 65%)}\n#foot h1{font-size:9.75cqw;margin:0 0 1.8cqw;text-shadow:0 .6cqw .56cqw #16080d;color:#fff2cd}\n#foot p{margin:0 0 4cqw;font-size:3.7cqw;font-weight:700;color:#ffdfb4}\n.red{border:.62cqw solid #ffb078;box-shadow:inset 0 1cqw .71cqw #ffb89666,inset 0 -1cqw 1cqw #69030d77,0 .9cqw 0 #70121a,0 1.3cqw 2cqw #21080c96;background:linear-gradient(175deg,#ff4f2d,#ea2515 45%,#cd110d 48%,#ca0b0b 69%,#f0270e);color:#fff7e8;text-shadow:0 .53cqw .46cqw #811717}\n.action{display:flex;align-items:center;justify-content:center;gap:2.4cqw;border-radius:4cqw;font-size:6.05cqw;width:100%;height:15.2cqw;transform:skewX(-6deg);margin-bottom:1.5cqw}\n.action svg{font-size:7.3cqw;filter:drop-shadow(0 .42cqw .45cqw #701212)}\n.action:active{translate:0 .89cqw;filter:brightness(.85)}\n#launchRow{display:grid;grid-template-columns:1fr 1fr;gap:2.4cqw}\n#start{font-size:4.98cqw;gap:1.28cqw}\n#start svg{font-size:6.25cqw}\n#how{font-size:3.88cqw;gap:1.35cqw;background:linear-gradient(170deg,#235168,#0c283b 52%,#102334);border:.45cqw solid #77e7e0;color:#affff7;box-shadow:inset 0 .62cqw .8cqw #8ceaf935,0 .86cqw 0 #09202c}\n#how svg{font-size:5.7cqw;filter:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}\n#signal,#toast,#banner{position:absolute;pointer-events:none;left:0;right:0;text-align:center}\n#signal{top:29%;font-size:29cqw;line-height:1;z-index:2;filter:drop-shadow(0 .65cqw 0 #813205) drop-shadow(0 .88cqw .7cqw #2b0609aa);color:#ffd832;-webkit-text-stroke:.66cqw #fff6cf;paint-order:stroke fill}\n#banner{bottom:14%;font-size:6cqw;padding:2.6cqw 0 3cqw;letter-spacing:.015em;background:linear-gradient(100deg,#811114cf,#e82c13 45%,#9f0e0cdf);border-block:.48cqw solid #fcb533;text-shadow:0 2px #7f1515}\n#toast{top:17%;font-size:6.5cqw;text-shadow:0 .45cqw .5cqw #4e0d0e,0 0 2cqw #000;color:#ffe264}\n#overlay{position:absolute;inset:0;background:#04101ed1;display:grid;place-items:center;z-index:7}\n#card{width:85%;padding:6cqw;border-radius:5cqw;background:linear-gradient(156deg,#3b2724ee,#17151bf7);border:.45cqw solid #ffe4ba77;text-align:center;box-shadow:0 2cqw 10cqw #13060b88}\n#card h2{color:#ffdc54;margin:0 0 3cqw;font-size:9.1cqw}\n#details{font-size:4cqw;font-weight:600;line-height:1.52;margin-bottom:5cqw;white-space:pre-line}\n#retry,#home{font-size:4.3cqw;font-weight:800;display:inline-block;margin:4cqw 2cqw 0;padding:1.3cqw}\n#fail{position:absolute;inset:30% 6%;background:#29171b;padding:5%;z-index:8}\n#boot{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:4cqw;background:radial-gradient(ellipse at 50% 34%,#1d4b63,#081521 75%);z-index:7}\n#boot b{font-size:9cqw}#boot em{color:#7ef8ee}#boot small{font-weight:700;font-size:4cqw;color:#ffdfab}\n#boot:after{content:\"\";height:1.6cqw;background:repeating-linear-gradient(115deg,#ff611d 0 2cqw,transparent 2.1cqw 3cqw);animation:loading 1s linear infinite}\n@keyframes loading{to{background-position:30cqw 0}}\n@media(prefers-reduced-motion:reduce){#boot:after{animation:none}}\n@media (prefers-reduced-motion:reduce){#speed{display:none}}\n#browse,#back{\n background:#21181aeb;border:1px solid #fff3da88;border-radius:3cqw;font-size:3.26cqw;\n padding:2cqw 2.45cqw;letter-spacing:.03em;font-weight:900;color:#fff4d8;box-shadow:0 .6cqw .92cqw #140b0ca6;\n}\n#back{position:absolute;left:4cqw;top:var(--top)}\n#gridView{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#1d11168c,transparent 17%,transparent 65%,#1d1013e6 87%,#180f15)}\n#gridView button{pointer-events:all}\n#shelf,#award{display:flex;align-items:center;justify-content:center;gap:1.75cqw;color:#ffdd64;font-weight:900;text-shadow:0 2px 2px #4d1f0c}\n#shelf{position:absolute;right:4cqw;top:var(--top);font-size:4.7cqw;background:#21181aeb;border:1px solid #fff3da88;border-radius:3cqw;padding:1.1cqw 2.45cqw}\n#shelf svg{width:5.95cqw;height:5.55cqw}\n#award{font-size:4.6cqw;margin:-.5cqw 0 3cqw;padding:1.5cqw 0;background:linear-gradient(90deg,transparent,#74411b,transparent)}\n#award svg{width:8cqw;height:7.45cqw}\n#controls{position:absolute;bottom:var(--safe);text-align:center;left:6cqw;right:6cqw}\n#driver{font-size:7.3cqw;line-height:1.04;color:#fff1c8;text-shadow:0 .6cqw .64cqw #180806}\n#trait{font-size:3.52cqw;font-weight:700;line-height:1.25;color:#ffe4bd;margin:1.85cqw 0 4cqw}\n#prev,#next{position:absolute;top:44%;font-size:10cqw;background:#23101ac7;color:#fff2cb;border:1px solid #fff1bb91;border-radius:50%;height:10cqw;width:10cqw;line-height:6cqw;padding:0 0 1.6cqw}\n#prev{left:2cqw}#next{right:2cqw}\n#brand{font-size:5.41cqw;gap:1.69cqw}\n#bar{gap:2.1cqw}\n#circuit{position:absolute;top:calc(var(--top) + 1.3cqw);left:31.55%;height:9.55cqw;width:18cqw;z-index:6;pointer-events:none}\n#progress{visibility:hidden}\n#hud{gap:2.95cqw}\n#circuit circle{stroke:#150b14;stroke-width:1.95}\n#circuit .mine{stroke:#fff1c1;stroke-width:2.65}\n#who{font-weight:900;color:#ffdc62;letter-spacing:.015em;font-size:4.7cqw;line-height:1.22;margin:0 auto 1.45cqw;text-shadow:0 2px 4px #271006}\n#who:after{content:\"  ›\";font-size:1.12em}\n#who{display:block}\n#chooseAgain{font-weight:800;font-size:4.25cqw;color:#ffdc62;display:inline-block;margin:4cqw 1cqw 0;padding:1.4cqw}\n#crewDots{display:flex;justify-content:center;gap:1.2cqw;margin:0 auto 2.8cqw}\n#crewDots button{position:relative}\n#crewDots svg{display:none}\n#crewDots .hasCup svg{display:block;position:absolute;z-index:1;right:.21cqw;top:0;width:4.4cqw;height:4.2cqw;filter:drop-shadow(0 .3cqw .38cqw #4c2318)}\n#tryCat{position:absolute;top:calc(var(--top) + 13cqw);left:50%;transform:translateX(-50%);background:#4b2615e3;border:1px solid #ffd36f;padding:1.89cqw 3.2cqw;color:#ffe1a0;white-space:nowrap;font-size:3.85cqw;font-weight:bold;border-radius:5cqw}\n#gridView #trait{margin-bottom:1.5cqw}\n#banner{font-size:5.65cqw}\n#gridView button:active,#browse:active{filter:brightness(.76)}\n#foot h1{font-size:9.65cqw}\n#foot p{font-size:3.95cqw}\n#foot small{display:inline-block;font-size:3.48cqw;color:#ffdb58;font-weight:900;letter-spacing:.15em;margin-bottom:1.72cqw;text-shadow:0 .52cqw .6cqw #321307}\n#warn{position:absolute;top:19%;left:50%;transform:translateX(-50%) skewX(-5deg);color:#fff3d3;background:#661934f5;border:1px solid #ffc396;padding:1.68cqw 3.28cqw;border-radius:2cqw;white-space:nowrap;font-size:4.39cqw;text-shadow:0 1px 2px #3a0812}\n#toast{top:12%}\n@media(min-aspect-ratio:3/5){#foot h1{font-size:8.45cqw}#foot p{margin-bottom:2.8cqw}#foot small{margin-bottom:.82cqw;font-size:3.1cqw}}\n@media(min-aspect-ratio:11/20){\n #who{font-size:4cqw}\n #gridView #driver{font-size:6.14cqw}\n #gridView #trait{font-size:3.24cqw}\n #gridView #crewDots{margin-bottom:1.62cqw}\n #gridView #raceNow{height:12.45cqw}\n #foot #info{display:none}\n #foot small{display:none}\n #foot h1{font-size:7.3cqw;margin-bottom:1.28cqw}\n #foot h1:after{content:\"\";color:#ffcf56;font-size:.74em}\n #foot p{margin-bottom:2.38cqw;font-size:3.55cqw}\n}\n#banner:after{content:attr(data-tip);display:block;font:700 3.8cqw/1.26 Arial,sans-serif;letter-spacing:0;margin-top:1.55cqw;color:#fff4d9}\n#gasTip{position:absolute;bottom:calc(var(--safe) + 25cqw);right:3.6%;background:#092839f5;color:#8effea;font-size:4cqw;padding:2.3cqw 3.5cqw;border:1px solid #6affec;border-radius:2.5cqw;pointer-events:none;z-index:3}\n#gasTip:after{content:\"\";position:absolute;right:5.4cqw;top:100%;border:2cqw solid transparent;border-top-color:#6affec}\n#card.instructions{width:91%;padding:5cqw}\n#card.instructions h2{font-size:7.95cqw}\n#guide{text-align:left;font-size:3.86cqw;font-weight:bold}\n#guide p{line-height:1.32;color:#c5e1ec;margin:0 0 3cqw}\n#guide .tip{font-size:3.48cqw;margin:3.6cqw 0 4cqw;color:#bad7e5}\n#guide b{color:#74fbe9}\n#bindings{display:grid;grid-template-columns:1fr auto;align-items:center;gap:1.3cqw 0}\n#bindings div{text-align:right;font-size:3.6cqw;color:#94b1c0}\nkbd{display:inline-grid;place-items:center;min-width:6.8cqw;padding:.85cqw 1.33cqw;color:#fffbef;background:#294356;border:.32cqw solid #7295ab;border-radius:1.28cqw;box-shadow:0 .42cqw 0 #031522;font:800 3.57cqw/1.12 Arial,sans-serif}\n#autoToggle{margin:3.4cqw 0 0;width:100%;border:1px solid #579196;background:#11343f;padding:2cqw 3cqw;border-radius:2.58cqw;display:flex;justify-content:space-between;font-size:4cqw}\n#autoToggle span{color:#c1d5de;display:flex;align-items:center;gap:1.7cqw;font-size:3.65cqw}\n#autoToggle span:after{content:\"\";width:10cqw;height:5.6cqw;border-radius:3cqw;background:radial-gradient(circle at 2.8cqw,#f4fbff 1.87cqw,transparent 2.1cqw),#526879}\n#autoToggle[aria-pressed=true] span{color:#7bffed}\n#autoToggle[aria-pressed=true] span:after{background:radial-gradient(circle at 7.2cqw,#0c3636 1.87cqw,transparent 2.1cqw),#70ffdf}\n#gauge{pointer-events:none;position:absolute;bottom:calc(var(--safe) + 26cqw);left:50%;transform:translateX(-50%) skewX(-7deg);display:flex;align-items:center;padding:1.35cqw 3.2cqw 1.3cqw 2.4cqw;border:1px solid #fff1d893;border-radius:3cqw;background:linear-gradient(#392426ed,#1c1014ef);color:#fff3dc;box-shadow:0 .65cqw 1cqw #220a0a60;gap:1.2cqw}\n#gauge b{font-size:5.7cqw;min-width:8.1cqw;text-align:right;font-variant-numeric:tabular-nums}\n#gauge span{font-size:3.05cqw;font-weight:800;white-space:nowrap;letter-spacing:-.02em}\n#gauge svg{width:4.7cqw;height:4.7cqw;margin-left:1.6cqw;color:#ffc857}\n#gauge.bang{background:#9e1d11e8;border-color:#ffc46d}\n#gauge.bonus{background:#653007ee;color:#fff077;border-color:#ffdc54;box-shadow:0 0 3cqw #ffb324cf}\n#bends{display:flex;gap:.92cqw;margin-left:.23cqw}\n#bends i{background:#684f4b;border:1px solid #fff3cc71;transform:skewX(-11deg);width:2.33cqw;height:3.59cqw;border-radius:.58cqw}\n#bends .current{background:#fff7d1}\n#bends .won{background:#ffcc27;box-shadow:0 0 1.26cqw #ff9200}\n#bends .lost{background:#c53020;border-color:#ff735d}\n@media(min-aspect-ratio:3/5){#gauge{bottom:calc(var(--safe) + 24.7cqw);padding-block:1cqw}}\n@media(prefers-reduced-motion:reduce){#kart.hit:after{display:none}}\n#pourPanel{--aqua:#65fff0;pointer-events:none;position:absolute;left:50%;bottom:calc(var(--safe) + 37.2cqw);display:flex;align-items:center;gap:1.75cqw;padding:1.76cqw 3.28cqw 2.45cqw;transform:translateX(-50%) skewX(-5deg);color:var(--aqua);background:linear-gradient(#12414af5,#091e28f2);border:1px solid var(--aqua);border-radius:2.5cqw;white-space:nowrap;box-shadow:0 .72cqw 1.4cqw #190a0980;overflow:hidden}\n#pourPanel svg{width:7.6cqw;height:4.2cqw;fill:none}\n#pourPanel b{font-size:4.25cqw}\n#pourValue{font-size:3.64cqw;font-weight:800;color:#fff9de}\n#pourFill{position:absolute;height:1.12cqw;bottom:0;left:0;background:var(--aqua);box-shadow:0 -1px 5px var(--aqua)}\n#pourPanel.earned{--aqua:#ffdd6b;background:linear-gradient(#6c4011ed,#3e200aee)}\n#pourPanel.offLine{--aqua:#ffbb69;background:#452313eb}\n#fire .boostLabel{position:absolute;bottom:.4cqw;left:50%;transform:translateX(-50%) skewX(-6deg);font:900 3.5cqw/1 Arial,sans-serif;color:#092431;background:#79fff0;white-space:nowrap;padding:.8cqw 1.52cqw;border:1px solid #fff9ce;border-radius:1.45cqw;box-shadow:0 .41cqw .92cqw #36151999;pointer-events:none}\n@media(min-aspect-ratio:11/20){#pourPanel{bottom:calc(var(--safe) + 35cqw)}}\n@media(min-aspect-ratio:3/5){#pourPanel{bottom:calc(var(--safe) + 33.25cqw)}}\n\n\nbody{background:radial-gradient(ellipse at 50% 30%,#295164,transparent 71%),repeating-linear-gradient(130deg,#0d1822 0 25px,#0b161f 25px 27px)}\n#kart:before{content:\"\";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#061522af 0%,transparent 14%);z-index:1}\n#brand b{font-size:1.04em;border-radius:.72cqw;background:#ff4e21;padding:.21cqw 1.48cqw .53cqw;color:#fffcf0;transform:skewX(-9deg)}\n#brand em{color:#7ef8ee}\n#foot{background:linear-gradient(transparent,#071a29cc 27%,#05111df5 71%);padding-top:10cqw}\n#foot h1{color:#fff7e2;font-size:10.72cqw;letter-spacing:-.052em}\n#foot p{color:#c3e3ed;font-size:3.74cqw}\n#who{color:#7dfff2}\n#bar .utility,#browse,#back,#card,#gauge{background:linear-gradient(160deg,#18374bf5,#091a2afa);border-color:#b0d1db9c}\n#climb{position:absolute;bottom:calc(var(--safe) + 37.2cqw);left:50%;transform:translateX(-50%) skewX(-7deg);color:#abfff8;background:#052032ef;display:flex;align-items:center;gap:2.5cqw;white-space:nowrap;letter-spacing:.066em;font:900 3.28cqw Arial,sans-serif;border:1px solid #45e8e4;border-radius:2cqw;padding:1.16cqw 3cqw;pointer-events:none}\n#climb b{font-size:4.08cqw;font-variant-numeric:tabular-nums;color:#fff}\n#climb.runway{background:#46210eef;border-color:#ffc653;color:#ffcc55}\n#climb.strike{background:linear-gradient(#a62616,#520e11);color:#fff3c9;border-color:#ff8c43}\n#climb.rolling{background:linear-gradient(#78270a,#441706);color:#ffd164;border-color:#ff9c33}\n#climb.spray{background:linear-gradient(#0b5981,#06304c);color:#aff7ff;border-color:#65ddff}\n#climb.verge{background:linear-gradient(100deg,#ad3108,#491607);color:#fff3ce;border-color:#ffab4a}\n#climb.verge b{min-width:9cqw;text-align:right}\n#toast{font-size:6.14cqw;top:11.2%}\n#details{line-height:1.37}\n@media(min-aspect-ratio:11/20){#foot h1{font-size:8.84cqw}#climb{bottom:calc(var(--safe) + 35.6cqw)}}\n/* A short toggle row keeps the two launch controls in their original places. */\n#brand{font-size:5.21cqw}\n#browse,#back,#prev,#next{min-height:40px}\n#prev,#next{min-width:40px}\n#foot{padding:9cqw 5cqw var(--safe);background:linear-gradient(transparent,#071a29cf 21%,#05111df5 70%)}\n#foot h1{font-size:8.5cqw;margin:0 0 1.15cqw;letter-spacing:-.04em}\n#foot p{font-size:3.47cqw;line-height:1.2;margin-bottom:2.55cqw}\n#classes,#config,#duel,#towerStart,#classes button,#quickGas,#rematch>div,#timing,#fork{display:flex;align-items:center}\n#classes{gap:.7cqw;padding:.82cqw;background:#04101ef2;border:.32cqw solid #5b7788;border-radius:3.5cqw}\n#classes button{font-weight:850;font-size:4.15cqw;height:10cqw;justify-content:center;flex:1;gap:1.6cqw;color:#c0d5df;border-radius:2.67cqw}\n#classes #freeRun{flex:1.33}\n#classes [aria-pressed=true]{color:white;box-shadow:inset 0 0 0 .36cqw #6ae7dd,inset 0 .5cqw 1cqw #affffa33;background:linear-gradient(#1b5b69,#124351)}\n#classes #cupRun[aria-pressed=true]{color:#fff3dc;box-shadow:inset 0 0 0 .36cqw #ffd778,inset 0 .5cqw 1cqw #ffad4633;background:linear-gradient(#984017,#6d250e)}\n#classes svg{font-size:5.6cqw}\n#config{justify-content:space-between;margin:.86cqw .38cqw 1.32cqw}\n#quickGas,#who{height:10.1cqw;margin:0;font-size:4.04cqw;font-weight:800;white-space:nowrap;letter-spacing:0}\n#quickGas{gap:1.6cqw;color:#d4e4eb}\n#quickGas i{display:block;width:10.2cqw;height:5.93cqw;border:1px solid #88a5b8;border-radius:5cqw;background:radial-gradient(circle at 2.92cqw 50%,#e0eaf0 1.88cqw,transparent 2.06cqw),#385066}\n#quickGas[aria-pressed=true]{color:#83ffed}\n#quickGas[aria-pressed=true] i{border-color:#adfff7;background:radial-gradient(circle at 7cqw 50%,#0b2936 1.87cqw,transparent 2.04cqw),#73ffe6}\n#duel,#towerStart{position:absolute;z-index:4;left:3.3cqw;top:calc(var(--top) + 12.35cqw);font-size:3.06cqw;padding:1.94cqw 2.37cqw;border:1px solid #99d9eff0;border-radius:2.9cqw;background:#092137ec;font-weight:900;color:#c1efff;gap:1.42cqw;min-height:34px}\n#towerStart{left:auto;right:3.3cqw}\n#duel svg,#towerStart svg{fill:none;font-size:4.48cqw}\n#crewDots{gap:2.15cqw;margin-bottom:3.5cqw}\n#crewDots button{display:flex;align-items:center;justify-content:center;min-width:15.1cqw;height:14.5cqw;min-height:44px;background:linear-gradient(152deg,#25415a,#0c1928);padding:.9cqw;border-radius:3.37cqw;border:.6cqw solid var(--pin);box-shadow:0 .6cqw 1.4cqw #061721c4}\n#crewDots button img{width:12.15cqw;height:12.15cqw;object-fit:cover;border-radius:2.38cqw}\n#crewDots button img+img{margin-left:-3.24cqw;clip-path:polygon(25% 0,100% 0,100% 100%,0 100%)}\n#crewDots button[aria-pressed=true]{outline:.61cqw solid #fff4d3;outline-offset:.61cqw;box-shadow:0 0 3cqw var(--pin)}\n#crewDots .hasCup svg{width:6.37cqw;height:6.37cqw;right:-1.6cqw;top:-2cqw}\n#gridView #trait{margin-bottom:3.1cqw}\n#gridView{background:linear-gradient(180deg,#1d11168c,transparent 17%,transparent 62%,#091727fa 85%,#081623)}\n#gasTip{right:21.7%}\n/* Keep the right side above the gates clear for the foreman's face. */\n#kart.driving #sound{position:absolute;left:0;top:calc(100dvh - var(--top) - var(--safe) - 35cqw)}\n#kart.driving #hud{margin-right:12.1cqw}\n@media (hover:hover) and (pointer:fine){\n #kart.keyboard.driving #sound{top:calc(100dvh - var(--top) - 24.9cqw)}\n #kart.keyboard #gauge{bottom:15cqw}\n #kart.keyboard #climb,#kart.keyboard #pourPanel{bottom:26.3cqw}\n #kart.keyboard #gasTip{bottom:16cqw;right:32%}\n}\n#timing,#attack,#fork{position:absolute;pointer-events:none}\n#timing{top:calc(var(--top) + 14.2cqw);left:3.1cqw;right:3.1cqw;z-index:2;justify-content:space-between;font-size:3.44cqw;font-weight:800;font-variant-numeric:tabular-nums}\n#timing span{border-radius:1.95cqw;background:#071a2aed;padding:1.33cqw 2.1cqw;white-space:nowrap;border:1px solid #ffebb78c;box-shadow:0 .5cqw 1cqw #1312246e}\n#timing #gap{border-left:.97cqw solid var(--racer,#ffd571)}\n#timing #ghostGap{border-color:#78dffa;color:#9beaff;margin-left:auto}\n#attack{top:31%;height:34%;width:5.8%;background:linear-gradient(90deg,var(--racer),transparent);mask-image:linear-gradient(transparent,#000,transparent);left:0;opacity:.86;z-index:1}\n#attack.right{left:auto;right:0;transform:scaleX(-1)}\n#toast{top:max(13.8%,calc(var(--top) + 22.2cqw));font-size:5.45cqw}\n#warn{top:max(20%,calc(var(--top) + 30.7cqw))}\n#fork{top:24%;left:5cqw;right:5cqw;justify-content:space-between;font-size:3.88cqw;font-weight:900;letter-spacing:.03em}\n#fork span,#fork b{background:#1d1209eb;padding:1.8cqw 2.65cqw;border-radius:2.1cqw;border:.43cqw solid currentColor;color:#ffcd62;box-shadow:0 .52cqw 1.2cqw #10121a8e}\n#fork b{color:#71fff0;background:#032636ed}\n#card{max-height:calc(100dvh - var(--top) - var(--safe));overflow:auto;touch-action:pan-y;scrollbar-width:thin}\n#card *{touch-action:pan-y}\n#card:not(.instructions){width:90%;padding:4.5cqw 5cqw}\n#card:not(.instructions) h2{margin-bottom:2.1cqw}\n#details{margin:0 auto 2.8cqw;line-height:1.37;font-variant-numeric:tabular-nums}\n#rematch{margin-bottom:3.7cqw}\n#rematch strong{display:block;font-size:4cqw;color:#ffda65;line-height:1.24;margin:2.2cqw auto 2.6cqw}\n#rematch>div{gap:2.4cqw}\n#rematch button,#personal{font-size:3.73cqw;font-weight:800;min-height:11.35cqw;flex:1;color:#acfff2;background:linear-gradient(#154655,#0c2836);border:1px solid #56dacf;border-radius:2.55cqw}\n#rematch button:disabled{opacity:.52}\n#duelBox{font-size:4cqw;background:linear-gradient(140deg,#18374b,#071929);border:1px solid #729db4;color:#fff4d7;border-radius:4cqw;width:89cqw;max-height:92dvh;padding:6cqw;touch-action:pan-y;box-shadow:0 4cqw 18cqw #020b18}\n#duelBox::backdrop{background:#020c19cd}\n#duelBox h2{color:#ffdc54;font-size:7.6cqw;margin:0 0 4cqw;text-align:center;padding:0 6cqw}\n#exitDuel{position:absolute;top:2cqw;right:2cqw;width:10cqw;height:10cqw;font-size:8cqw;color:#ffe9bb}\n#duelBox p{line-height:1.35;color:#c9e6f4}\n#personal{width:100%;margin-bottom:4cqw}\n#duelBox label{font-weight:800}\n#duelCode{margin-top:2cqw;user-select:text;touch-action:pan-y;resize:none;background:#031324;border:1px solid #7195a4;color:#b1ffe9;border-radius:2.24cqw;padding:2cqw;width:100%;height:19cqw;min-height:57px;font:500 max(16px,3.55cqw)/1.25 monospace}\n#duelBox #duelStatus{color:#ffdb78;font-size:3.67cqw;min-height:4cqw}\n#duelBox #goDuel{font-size:4.75cqw}\n#saveDuel{margin:3.88cqw auto 0;color:#9bfff2;border:1px solid #6abfb6;font-weight:800;font-size:3.82cqw;width:100%;border-radius:2.86cqw;min-height:11.2cqw;background:#113748}\n#rotate{display:none}\n@media(min-aspect-ratio:3/5){\n #kart.driving #sound{top:calc(100dvh - var(--top) - var(--safe) - 33.25cqw)}\n}\n@media(min-aspect-ratio:11/20){\n #foot{padding-bottom:max(2.6cqw,env(safe-area-inset-bottom))}\n #foot h1{font-size:6.57cqw;margin-bottom:1.86cqw}\n #classes button,#quickGas,#who{height:9.15cqw}\n #config{margin:.5cqw .3cqw .8cqw}\n #foot .action{height:13.6cqw}\n #crewDots button{height:12.6cqw}\n #crewDots button img{width:10.9cqw;height:10.9cqw}\n #gridView #crewDots{margin-bottom:2.37cqw}\n #gridView #trait{margin-bottom:2.6cqw}\n #details{font-size:3.69cqw;line-height:1.29;margin-bottom:1.2cqw}\n #card h2{font-size:7.7cqw}\n #award{margin-bottom:1.7cqw}\n #guide .tip{margin:2.6cqw 0 3cqw}\n #chooseAgain,#home,#retry{margin-top:2.5cqw}\n}\n@media (orientation:landscape) and (max-height:570px) and (min-aspect-ratio:6/5){\n #rotate{display:flex;position:absolute;left:2vw;max-width:calc((100vw - 64dvh)/2 - 4vw);align-items:center;flex-direction:column;gap:12px;text-align:center;font-weight:800;font-size:clamp(12px,2.1vw,22px);color:#abfff6;z-index:3}\n #rotate svg{height:44px;width:42px;fill:none}\n #brand{font-size:4.45cqw}\n #duel,#towerStart{top:calc(var(--top) + 39px)}\n #crewDots button{min-width:42px;min-height:38px}\n #crewDots{gap:1.7cqw}\n #tryCat{top:calc(var(--top) + 41px)}\n}\n\n#towerView{display:flex;align-items:center;justify-content:center;gap:2cqw;min-height:max(36px,9.3cqw);font-size:max(14px,3.8cqw);font-weight:800;margin:0 auto 2.7cqw;width:100%;border:1px solid #6f9cae;border-radius:2.55cqw;color:#dbfaff;background:#112f43}\n#towerView svg{width:5cqw;height:5cqw}\n#towerProgress{color:#ffdc54;font-variant-numeric:tabular-nums}\n#outlook{width:min(100vw,64dvh);height:100dvh;max-height:none;max-width:none;padding:0;border:0;margin:auto;overflow:hidden;color:#fdf7e4;background:#091724;container-type:inline-size}\n#outlook::backdrop{background:#071520df}\n#lookout{position:absolute;inset:0;width:100%;height:100%}\n#outlook h2{position:absolute;inset:0 0 auto;text-align:center;margin:0;padding:calc(var(--top) + 3cqw) 0 11cqw;font-size:7.6cqw;background:linear-gradient(#071621e3,transparent);text-shadow:0 .4cqw 1cqw #001728}\n#buildControl{position:absolute;inset:auto 0 0;padding:10cqw 7cqw var(--safe);background:linear-gradient(transparent,#071a29eb 27%,#05111d 87%)}\n#stageLabel{display:flex;justify-content:space-between;font-size:max(14px,4cqw);margin:2cqw 0 0}\n#stagePercent{color:#ffda50;font-weight:900;font-variant-numeric:tabular-nums}\n#historySlider{display:block;width:100%;height:max(30px,8cqw);cursor:pointer;margin:0;accent-color:#70ffea;user-select:auto}\n#closeOutlook{margin:2cqw auto 0;width:100%;height:max(42px,11cqw);font-size:max(16px,4.5cqw)}\n\n#kart{--ivory:#fff6e2;--stick:clamp(104px,30cqw,161px);--boost:clamp(72px,21.5cqw,114px)}\n#fire{isolation:isolate}\n#fire span{position:absolute}\n#kart #toast.beside{right:29%;font-size:4.85cqw}\n#kart.driving #sound{top:calc(100dvh - var(--top) - var(--safe) - var(--stick) - 12cqw)}\n#kart.driving #gasTip{bottom:calc(var(--safe) + var(--stick) + 2.7cqw);right:6%;font-size:3.37cqw}\n#kart.driving #gauge{display:grid;grid-template-columns:auto auto;justify-content:center;gap:.7cqw 1cqw;left:46.5%;bottom:calc(var(--safe) + var(--stick)/2 + 1.17cqw);transform:translate(-50%,50%) skewX(-5deg);padding:1.55cqw 1.9cqw;width:28.4cqw}\n#kart #gauge b{font-size:6.16cqw;line-height:1;min-width:11.5cqw}\n#kart #gauge span{font-size:3.3cqw}\n#kart #gauge svg{margin:0;justify-self:end}\n#kart #bends{gap:.7cqw;margin:0}\n#kart #bends i{width:2.06cqw;height:3.26cqw}\n#kart.driving #pad{pointer-events:none;position:absolute;display:block;bottom:0;top:0;left:0;right:0;transform:none;width:auto;height:auto;filter:none;z-index:4}\n#kart #pad #fire,#kart #stick{pointer-events:auto;position:absolute;cursor:pointer;touch-action:none}\n/* Keep both thumb targets level above the home indicator. */\n#kart.driving #pad #fire{bottom:calc(var(--safe) + 1.17cqw + (var(--stick) - var(--boost))/2);left:max(6.6cqw,env(safe-area-inset-left));width:var(--boost);height:var(--boost);border-radius:50%;background:#260504c7;box-shadow:0 .9cqw .75cqw #14040280,0 0 4cqw #ff140e77,inset 0 0 2.71cqw #fd1e1e55;filter:none;color:var(--ivory);-webkit-touch-callout:none;transition:scale .1s,box-shadow .14s}\n#kart #fire:before,#kart #fire:after{display:block;position:absolute;inset:0;border-radius:50%;z-index:-1;border:0;box-shadow:none;content:''}\n#kart #fire:before{background:conic-gradient(#ff3220 var(--arc,100%),#723128cf 0);mask:radial-gradient(transparent 59%,#000 61%)}\n#kart #fire:after{inset:7.8%;background:radial-gradient(ellipse at top,#a42512f7,#310807f2 65%,#140403);filter:none;box-shadow:inset 0 .48cqw .73cqw #ff8c5587,inset 0 0 2cqw #e42116a8}\n#kart #fire .bolt{position:absolute;width:42%;height:64%;top:18%;left:50%;translate:-50% 0;fill:#ff2311;stroke:#fff1cf;stroke-width:5;stroke-linejoin:round;filter:drop-shadow(0 0 .45cqw #ffb568) drop-shadow(0 0 1.13cqw #ff2111);pointer-events:none}\n#kart.driving #pad #fire[aria-disabled=true]:not(.burning){box-shadow:0 .7cqw 1cqw #15060477;filter:saturate(.55) brightness(.77)}\n#kart #fire.cool:after{background:radial-gradient(ellipse at top,#401916,#180b09ed);box-shadow:inset 0 0 1.1cqw #ff846647}\n#kart #fire.cool .bolt{top:-10%;width:26%;height:38%;opacity:1}\n#kart #fire.burning:after{background:radial-gradient(ellipse at top,#ff4917,#a70702)}\n#kart.driving #pad #fire.held{scale:.93}\n#kart.driving #fire span{font:1000 calc(var(--boost)*.42)/1 'Arial Black',Arial,sans-serif;margin-top:9%;text-shadow:0 0 .71cqw #ff5e39;pointer-events:none}\n#kart.driving #fire .boostLabel{bottom:-2.9cqw;font-size:2.65cqw;background:#ffddaa;color:#4e1407}\n#kart #stick{right:max(4.1cqw,env(safe-area-inset-right));bottom:calc(var(--safe) + 1.17cqw);width:var(--stick);height:var(--stick);border-radius:50%;border:clamp(1.7px,.53cqw,3px) solid #d5c1b292;background:radial-gradient(ellipse at 41% 32%,#351e172e,#160d0a4d 60%,#0a04036b);box-shadow:0 .31cqw .35cqw #0d04034a,inset 0 .46cqw 1.9cqw #12080458;display:grid;place-items:center;perspective:46cqw;isolation:isolate;-webkit-touch-callout:none}\n#stick:before{content:'';position:absolute;inset:-2.1cqw;border-radius:50%}\n#stick i{position:absolute;top:4.5%;left:43.9%;width:12.2%;height:8.36%;clip-path:polygon(50% 0,100% 100%,0 100%);background:#d7bfb1a1;transform-origin:50% 545%}\n#stick i:nth-child(2){transform:rotate(90deg)}\n#stick i:nth-child(3){transform:rotate(180deg)}\n#stick i:nth-child(4){transform:rotate(270deg)}\n#stick i.on{background:#fff4d8}\n#stick .cap{position:absolute;border-radius:50%;width:44%;aspect-ratio:1;pointer-events:none;background:radial-gradient(ellipse at 40% -9%,#fff4e7,#dfcebd 39%,#c7af9c 67%,#9c7d68 100%);border:1px solid #fff2d88a;box-shadow:inset .18cqw .52cqw .45cqw #fff7ebc7,inset -.08cqw -.48cqw .48cqw #765a4666,0 .61cqw .1cqw #755746,var(--tilt,0px) 1.61cqw 1.46cqw #110604a1,0 .65cqw 3cqw #13090487;transition:transform .125s cubic-bezier(.17,.8,.33,1),box-shadow .12s}\n#kart #stick.held:not(.braking){border-color:#fae3c9cc}\n#stick.held .cap{transition:none}\n#kart #stick.braking{border-color:#ff7966;box-shadow:inset 0 -.65cqw 3cqw #e21a136b}\n@media (hover:hover) and (pointer:fine){#kart.keyboard #stick{opacity:.64;scale:.76;transform-origin:bottom right}}\n@media(prefers-reduced-motion:reduce){#stick .cap,#kart.driving #pad #fire{transition:none}}\n\n</style></head>\n<body>\n<aside id=\"rotate\"><svg viewBox=\"0 0 42 46\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.8\"><rect x=\"14\" y=\"12\" width=\"18\" height=\"31\" rx=\"3\"/><path d=\"M20 38h6M3 19C3 9 10 4 20 4m-5-3 6 3-5 5\"/></svg>Поверни телефон вертикально</aside>\n<main id=\"kart\">\n<div id=\"boot\" role=\"status\"><b class=\"heavy\">HODMAN <em>KART 8</em></b><small>Загружаем «Вахта-центр»…</small></div>\n<svg style=\"position:absolute;width:0;height:0\" aria-hidden=\"true\">\n <symbol id=\"lensIcon\" viewBox=\"0 0 24 24\"><path d=\"M3 6h4l2-3h6l2 3h4q2 0 2 2v11q0 2-2 2H3q-2 0-2-2V8q0-2 2-2Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><circle cx=\"12\" cy=\"13\" r=\"4.3\" stroke=\"currentColor\" stroke-width=\"2\" fill=\"none\"/></symbol>\n <symbol id=\"flag\" viewBox=\"0 0 28 28\"><path d=\"M3 26 7 3h20l-3 15H7l-1.6 8z\" fill=\"#17151a\" stroke=\"#fff4dd\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/><path d=\"M8 4h4l-1 4H7zm8 0h4l-1 4h-4zm-5 4h4l-1 4h-4zm8 0h4l-1 4h-4zM7 12h3l-1 4H6zm7 0h4l-1 4h-4z\" fill=\"#fff7eb\"/></symbol>\n <symbol id=\"arrow\" viewBox=\"0 0 80 56\"><path d=\"M6 24 31 5q6-5 7 2v10h33q5 0 5 5v12q0 5-5 5H38v10q-1 7-7 2L6 32q-5-4 0-8\" /></symbol>\n</svg>\n<canvas id=\"gl\" aria-label=\"Гонка на четырёх затирочных машинах по бетонной площадке на стройке\"></canvas>\n<div id=\"vignette\"></div><div id=\"speed\"></div>\n<header id=\"bar\"><div id=\"brand\" class=\"heavy\"><i></i>HODMAN <em>KART</em><b>8</b></div>\n<div id=\"hud\" hidden>\n <div class=\"plate heavy rank\" aria-label=\"Место\"><svg><use href=\"#flag\"/></svg><b id=\"rank\">4</b>/4</div>\n <div id=\"progress\"><div id=\"fill\"></div><svg><use href=\"#flag\"/></svg><i id=\"dot\"></i></div>\n <div class=\"plate heavy\" id=\"lapBox\" aria-label=\"Круг\"><svg viewBox=\"0 0 24 24\"><path d=\"M6 5a9 9 0 0 0 0 14M17 19a9 9 0 0 0 0-14\" stroke=\"currentColor\" stroke-width=\"2.6\" fill=\"none\"/><path d=\"m9 2-1 8-6-5zm6 20 1-8 6 5z\"/></svg><b id=\"lap\">1</b>/2</div>\n</div>\n<button id=\"browse\">ЭКИПАЖИ</button><button class=\"utility\" id=\"sound\" aria-label=\"Выключить звук\" aria-pressed=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"M2 9h4l6-5v16l-6-5H2z\"/><g stroke=\"currentColor\" fill=\"none\" stroke-linecap=\"round\" stroke-width=\"2\"><path class=\"on\" d=\"M15 8q4 4 0 8m3-11q7 7 0 14\"/><path class=\"off\" d=\"m16 9 6 6m-6 0 6-6\"/></g></svg></button>\n<button class=\"utility\" id=\"pause\" aria-label=\"Пауза\" hidden><svg viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"4\" width=\"5\" height=\"16\" rx=\"1\"/><rect x=\"14\" y=\"4\" width=\"5\" height=\"16\" rx=\"1\"/></svg></button>\n</header>\n<button id=\"duel\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 26 26\" stroke=\"currentColor\" stroke-width=\"2.2\" fill=\"none\"><path d=\"M4 23V12a9 9 0 1 1 18 0v11l-5-3-4 3-4-3Z\"/><path d=\"M10 10v4m6-4v4\"/></svg>РЕВАНШ</button>\n<button id=\"towerStart\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#lensIcon\"/></svg>БАШНЯ</button>\n<dialog id=\"outlook\" aria-labelledby=\"outlookName\">\n <canvas id=\"lookout\" aria-label=\"Вид на башню с другого берега\"></canvas>\n <h2 class=\"heavy\" id=\"outlookName\">ВАХТА-ЦЕНТР</h2>\n <div id=\"buildControl\">\n  <div id=\"stageLabel\"><strong id=\"stageName\"></strong><output id=\"stagePercent\" for=\"historySlider\"></output></div>\n  <input id=\"historySlider\" type=\"range\" min=\"0\" max=\"100\" step=\"1\" value=\"0\" aria-label=\"Посмотреть этапы стройки\">\n  <button class=\"red action heavy\" id=\"closeOutlook\">НАЗАД</button>\n </div>\n</dialog>\n<div id=\"timing\" hidden><span id=\"gap\" hidden></span><span id=\"ghostGap\" hidden></span></div>\n<div id=\"attack\" hidden></div>\n<div id=\"gateLine\" class=\"heavy\" hidden></div>\n<div id=\"fork\" hidden><span>↖ РЫВОК</span><b id=\"route\">БЕТОН ↗</b></div>\n<section id=\"foot\">\n<h1 class=\"heavy\" id=\"raceTitle\">ВАХТА-ЦЕНТР</h1><p id=\"info\"></p>\n<div id=\"classes\" role=\"group\" aria-label=\"Режим гонки\">\n <button id=\"freeRun\" aria-pressed=\"true\">Свободный заезд</button>\n <button id=\"cupRun\" aria-pressed=\"false\"><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg>Кубок</button>\n</div>\n<div id=\"config\"><button id=\"who\"></button><button id=\"quickGas\" aria-pressed=\"false\">Автогаз<i></i></button></div>\n<div id=\"launchRow\">\n <button class=\"red action heavy\" id=\"start\"><svg><use href=\"#flag\"/></svg>НА СТАРТ</button>\n <button class=\"action heavy\" id=\"how\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 26 24\" aria-hidden=\"true\"><path d=\"M8 5h10q4 0 5 5l1 7q0 5-4 2l-3-3H9l-3 3q-4 3-4-2l1-7q1-5 5-5Z\"/><path d=\"M6 11h5M8.5 8.5v5M16 12h.2M19 10h.2\"/></svg>УПРАВЛЕНИЕ</button>\n</div>\n</section>\n<div id=\"banner\" class=\"heavy\" hidden>СТРОЙПЛОЩАДКА &nbsp; / &nbsp; ЗАЕЗД 01</div>\n<div id=\"signal\" class=\"heavy\" role=\"status\" hidden></div>\n<div id=\"toast\" class=\"heavy\" role=\"status\" hidden></div>\n<div id=\"gasTip\" class=\"heavy\" role=\"status\" hidden>ДЖОЙСТИК ВВЕРХ · W / ↑</div>\n<section id=\"pad\" aria-label=\"Управление машиной\" hidden>\n <button id=\"fire\" aria-label=\"Буст\">\n  <svg class=\"bolt\" viewBox=\"0 0 68 100\" aria-hidden=\"true\"><path d=\"M34 4H62L43 36H62L13 95 27 53H5Z\"/></svg><span></span>\n </button>\n <div id=\"stick\" role=\"group\" aria-label=\"Джойстик\">\n  <i></i><i></i><i></i><i></i><div class=\"cap\"></div>\n </div>\n</section>\n<div id=\"overlay\" hidden><div id=\"card\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"headline\">\n<h2 class=\"heavy\" id=\"headline\"></h2><div id=\"award\" hidden><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg><span id=\"prize\"></span></div><div id=\"details\"></div>\n<div id=\"rematch\" hidden>\n <strong id=\"challengeGoal\"></strong>\n <div><button id=\"chase\">Догнать рекорд</button><button id=\"invite\">Вызвать друга</button></div>\n</div>\n<section id=\"guide\" hidden>\n <p><b>Справа</b> веди джойстик в стороны, чтобы рулить. Потяни вниз, чтобы затормозить. С автогазом машина разгоняется сама. Без него веди джойстик вверх.</p>\n <p><b>Слева</b> нажми на молнию для буста. Рулить можно одновременно. Тормоз прерывает буст.</p>\n <div id=\"bindings\">\n  <span>Газ</span><div><kbd>W</kbd> или <kbd>↑</kbd></div>\n  <span>Тормоз</span><div><kbd>S</kbd> или <kbd>↓</kbd></div>\n  <span>Повороты</span><div><kbd>A</kbd> <kbd>D</kbd> или <kbd>←</kbd> <kbd>→</kbd></div>\n  <span>Буст</span><div><kbd>Пробел</kbd> или <kbd>Shift</kbd></div>\n  <span>Пауза и подсказки</span><div><kbd>Esc</kbd> или <kbd>P</kbd></div>\n  <span>Заново</span><div><kbd>R</kbd></div>\n </div>\n <button id=\"autoToggle\" aria-pressed=\"false\">Автогаз<span id=\"autoState\">ВЫКЛ</span></button>\n <p class=\"tip\" id=\"raceTip\"></p>\n</section>\n<button id=\"towerView\" aria-haspopup=\"dialog\" hidden><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#lensIcon\"/></svg>Вид на башню <span id=\"towerProgress\"></span></button>\n<button id=\"proceed\" class=\"red action heavy\">ПРОДОЛЖИТЬ</button><button id=\"retry\">Заново</button><button id=\"chooseAgain\">Экипажи</button><button id=\"home\">В меню</button>\n</div></div>\n<dialog id=\"duelBox\" aria-labelledby=\"duelTitle\">\n <form method=\"dialog\"><button id=\"exitDuel\" aria-label=\"Закрыть\">×</button></form>\n <h2 class=\"heavy\" id=\"duelTitle\">РЕВАНШ</h2>\n <p id=\"duelHelp\"></p>\n <button id=\"personal\" hidden></button>\n <label id=\"codeLabel\" for=\"duelCode\">Код заезда друга</label>\n <textarea id=\"duelCode\" spellcheck=\"false\" maxlength=\"75000\" autocapitalize=\"off\" placeholder=\"Вставь код или ссылку\"></textarea>\n <p id=\"duelStatus\" role=\"status\"></p>\n <button class=\"red action heavy\" id=\"goDuel\">НА СТАРТ</button>\n <button id=\"saveDuel\" hidden>Скачать игру с призраком</button>\n</dialog>\n<div id=\"fail\" hidden>Для гонки нужен WebGL. Открой файл в браузере с аппаратным ускорением.</div>\n<svg id=\"circuit\" hidden viewBox=\"0 0 109 54\" aria-label=\"Положение гонщиков, две петли и две насыпи\">\n<path id=\"mapBase\" fill=\"#260f17ad\" stroke=\"#1b0c13\" stroke-width=\"9\"/>\n<path id=\"mapLine\" fill=\"none\" stroke=\"#ffecd2\" stroke-width=\"4\"/>\n<path id=\"mapLoops\" fill=\"none\" stroke=\"#ffb535\" stroke-width=\"5.6\" stroke-linecap=\"round\"/>\n<path id=\"mapRamps\" fill=\"none\" stroke=\"#ff7d19\" stroke-width=\"5.5\"/>\n<path id=\"mapFlag\" stroke=\"#fff\" stroke-width=\"4\"/>\n<path id=\"patchMap\" fill=\"none\" stroke=\"#39f8e9\" stroke-linecap=\"round\" stroke-width=\"7\"/>\n<circle id=\"pin3\" r=\"6.8\" fill=\"#fd62b0\"/><circle id=\"pin2\" r=\"6.2\" fill=\"#ffbd26\"/>\n<circle id=\"pin1\" r=\"6.3\" fill=\"#45aeff\"/><circle id=\"pin0\" r=\"8\" fill=\"#ff3024\"/>\n</svg>\n<div id=\"climb\" hidden><span id=\"zone\"></span><b id=\"meters\"></b></div>\n<div id=\"warn\" hidden class=\"heavy\"></div>\n<div id=\"pourPanel\" hidden>\n <svg aria-hidden=\"true\" viewBox=\"0 0 42 22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\">\n  <circle cx=\"11\" cy=\"11\" r=\"9\"/><circle cx=\"31\" cy=\"11\" r=\"9\"/>\n  <path d=\"m7 7 8 8m-8 0 8-8m12 0 8 8m-8 0 8-8\"/>\n </svg>\n <b class=\"heavy\" id=\"pourName\"></b><span id=\"pourValue\"></span>\n <div id=\"pourFill\"></div>\n</div>\n<div id=\"gauge\" hidden>\n <b class=\"heavy\" id=\"kmh\">0</b><span>км/ч</span>\n <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M5 21v-9a7 7 0 0 1 14 0v5m-4-3 4 5 4-5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>\n <div id=\"bends\"><i></i><i></i><i></i><i></i></div>\n</div>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs>\n <linearGradient id=\"goldCup\"><stop stop-color=\"#f8a219\"/><stop offset=\".39\" stop-color=\"#fff5aa\"/><stop offset=\"1\" stop-color=\"#ffa313\"/></linearGradient>\n <symbol id=\"trophy\" viewBox=\"0 0 42 39\">\n  <path d=\"M11 7H3Q3 19 14 19M31 7h8Q39 19 28 19\" fill=\"none\" stroke=\"#ffd053\" stroke-width=\"3.6\" stroke-linejoin=\"round\"/>\n  <path d=\"M9 3H33Q33 21 24 24L24 29L30 31V34H12V31L18 29V24Q9 21 9 3Z\" fill=\"url(#goldCup)\"/>\n  <path d=\"M9 3H33M11 36H31\" stroke=\"#ffdfa1\" stroke-width=\"3\" stroke-linecap=\"round\"/>\n  <path d=\"M17 8v10m8-10v10m-8-5h8\" stroke=\"#ac4913\" stroke-width=\"2.8\"/>\n </symbol>\n</defs></svg>\n<div id=\"gridView\" hidden>\n<button id=\"back\">‹ В МЕНЮ</button><span id=\"shelf\" title=\"Кубки за победу разными экипажами\"><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg><span id=\"number\"></span></span>\n<button id=\"tryCat\">Прыжок Рыжего</button>\n<button id=\"prev\" aria-label=\"Предыдущий экипаж\">‹</button><button id=\"next\" aria-label=\"Следующий экипаж\">›</button>\n<section id=\"controls\"><div id=\"driver\" class=\"heavy\" aria-live=\"polite\"></div><div id=\"trait\"></div>\n<div id=\"crewDots\" role=\"group\" aria-label=\"Выбор экипажа\"></div>\n<button id=\"raceNow\" class=\"red action heavy\">ВЫБРАТЬ И ЕХАТЬ</button>\n</section>\n</div>\n\n</main>\n","\n</body></html>\n"];
+ const [head,tail]=["<!doctype html>\n<html lang=\"ru\"><head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no\">\n<meta name=\"theme-color\" content=\"#180f15\">\n<meta name=\"description\" content=\"HODMAN Kart 8. Пока строится «Вахта-центр», проведи Михалыча и Рыжего через шесть засад прораба. Две мёртвые петли, две насыпи, открытые обочины и четыре экипажа.\">\n<link rel=\"icon\" href=\"data:,\">\n<title>HODMAN Kart 8 · Вахта-центр</title>\n<style>\n*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;touch-action:none}\nhtml,body{height:100%;margin:0;overflow:hidden;background:#171318;color:#fff7e8;font-family:Arial,sans-serif}\nbody{display:grid;place-items:center;background:radial-gradient(ellipse at 50% 40%,#4a2923,transparent 58%),repeating-linear-gradient(124deg,#161419 0 15px,#151317 15px 28px)}\n[hidden]{display:none!important}\n#kart{width:min(100vw,64vh);height:100%;height:100dvh;width:min(100vw,64dvh);position:relative;overflow:hidden;isolation:isolate;box-shadow:0 0 9em #070408;container-type:inline-size;--top:max(2.6cqw,env(safe-area-inset-top));--safe:max(4cqw,env(safe-area-inset-bottom))}\n#gl,#speed,#vignette{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}\n#vignette{background:linear-gradient(#1b0d1733,transparent 11%,transparent 71%,#1b091959 98%),radial-gradient(ellipse at 50% 50%,transparent 53%,#220b0f1c)}\n#gateLine{position:absolute;top:calc(var(--top) + 14.2cqw);right:3.1cqw;pointer-events:none;white-space:nowrap;--bubble:#ffe167;color:#321b11;background:var(--bubble);border-radius:3cqw;font-size:3.86cqw;padding:1.75cqw 2.45cqw;filter:drop-shadow(0 .55cqw .65cqw #26110ee0)}\n#gateLine:after{content:'';position:absolute;top:97%;right:27%;width:4cqw;height:2.1cqw;background:var(--bubble);clip-path:polygon(0 0,100% 0,70% 100%)}\n#gateLine.reply{--bubble:#fff8e4;color:#941a13;right:58%;top:43%;white-space:normal;max-width:39cqw;text-wrap:balance;text-align:center;line-height:1.13}\n#gateLine.reply:after{right:7%;clip-path:polygon(0 0,79% 0,100% 100%)}\n#gateLine.furious{--bubble:#bd2717;color:#fff4d8}\n#gateLine.kitten{--bubble:#fff1b7;color:#85350c;right:auto;left:64%;top:48%}\n#gateLine.kitten:after{left:8%;clip-path:polygon(21% 0,100% 0,0 100%)}\n@media(min-aspect-ratio:3/5){\n #gateLine:not(.reply){right:21.5%;font-size:3.18cqw;padding:1.75cqw 1.65cqw}\n #gateLine:not(.reply):after{top:48%;right:-2.3cqw;clip-path:polygon(0 0,100% 100%,0 87%)}\n #timing:has(~ #gateLine:not([hidden],.reply)) #gap{font-size:3.1cqw;max-width:44cqw;overflow:hidden;text-overflow:ellipsis}\n}\n#speed{opacity:0;background:repeating-conic-gradient(from 13deg at 50% 38%,#fff7c853 0 .45deg,transparent 1deg 8.86deg);mask-image:radial-gradient(ellipse,transparent 58%,#000 85%);transition:opacity .16s}\n#kart.hot #speed{opacity:.94}\n#kart.hit:after{content:'';position:absolute;pointer-events:none;inset:0;box-shadow:inset 0 0 9cqw #ff491a8c}\nbutton{color:inherit;appearance:none;border:0;cursor:pointer;font:inherit;background:none;padding:0;display:grid;place-items:center;touch-action:none}\nbutton:focus-visible{outline:3px solid #fff;outline-offset:3px}\nsvg{display:block;width:1em;height:1em;fill:currentColor}\n.heavy,.display{font-weight:1000;font-family:\"Arial Black\",\"Segoe UI Black\",Arial,sans-serif;letter-spacing:-.043em;font-style:italic;line-height:1}\n#bar{position:absolute;top:var(--top);left:3.3%;right:3.3%;display:flex;align-items:center;gap:2.5cqw;z-index:5}\n#bar{justify-content:flex-end}\n#brand{display:flex;align-items:center;gap:2cqw;flex:1;font-size:6.25cqw;filter:drop-shadow(0 3px 3px #1a080bba);transform:skewX(-4deg);letter-spacing:-.065em}\n#brand i{background:linear-gradient(90deg,#eb2816 0 25%,transparent 25% 36%,#fa371c 36% 61%,transparent 61% 72%,#fc422c 72%);height:4.7cqw;width:5.7cqw;transform:skewX(-13deg);margin-left:.5cqw}\n#brand em{font-size:.84em;color:#ffcb33;margin-left:-.6cqw}\n.utility{height:10cqw;width:10cqw;min-height:34px;min-width:34px;font-size:5.4cqw;border:1px solid #ffecd583;border-radius:33%;background:linear-gradient(#352621dd,#160f18e6);box-shadow:0 2px 6px #130e1555,inset 0 1px 2px #fff3}\n#sound[aria-pressed=true] .off,#sound[aria-pressed=false] .on{display:none}\n#hud{flex:1;align-items:center;gap:3.2cqw;display:flex}\n.plate{min-width:22cqw;height:12.4cqw;padding:0 1.8cqw;transform:skewX(-10deg);border-radius:3cqw;border:.43cqw solid #fff4d29e;box-shadow:inset 0 .45cqw .47cqw #fff4,inset 0 -.84cqw 1cqw #0f04165e,0 .75cqw 1.1cqw #0006;display:flex;align-items:center;justify-content:center;gap:.6cqw;background:linear-gradient(#403335,#140f18);font-size:5.8cqw}\n.plate b{font-size:1.75em;color:#ffde40;text-shadow:0 .35cqw .2cqw #461211}\n.plate svg{font-size:5.1cqw;transform:skewX(8deg)}\n.rank{background:linear-gradient(#df160c 0,#990b0b 48%,#7b0811 49%,#b81712);min-width:26cqw}\n#progress{height:1.59cqw;background:#241622;flex:1;position:relative;border-radius:6cqw;box-shadow:0 0 0 .45cqw #1c1114,0 .35cqw .8cqw #000b}\n#progress:before{content:'';position:absolute;inset:.21cqw 0;background:#ffecd2;opacity:.8}\n#fill{position:absolute;height:100%;left:0;top:0;background:#ffb318;border-radius:2cqw}\n#dot{position:absolute;left:0;top:50%;transform:translate(-50%,-50%);width:3.4cqw;height:3.4cqw;background:#ff2713;border:.48cqw solid #ffd745;border-radius:50%;box-shadow:0 0 .7cqw #3d1616}\n#progress svg{position:absolute;right:-2.3cqw;top:-2.6cqw;font-size:6.5cqw;filter:drop-shadow(0 .31cqw .24cqw #100305)}\n#lapBox{min-width:20.6cqw;font-size:5.1cqw}\n#lapBox b{font-size:1.61em}\n#foot{position:absolute;bottom:0;left:0;right:0;text-align:center;padding:12cqw 6cqw var(--safe);background:linear-gradient(transparent,#140d13ae 29%,#140d13f7 65%)}\n#foot h1{font-size:9.75cqw;margin:0 0 1.8cqw;text-shadow:0 .6cqw .56cqw #16080d;color:#fff2cd}\n#foot p{margin:0 0 4cqw;font-size:3.7cqw;font-weight:700;color:#ffdfb4}\n.red{border:.62cqw solid #ffb078;box-shadow:inset 0 1cqw .71cqw #ffb89666,inset 0 -1cqw 1cqw #69030d77,0 .9cqw 0 #70121a,0 1.3cqw 2cqw #21080c96;background:linear-gradient(175deg,#ff4f2d,#ea2515 45%,#cd110d 48%,#ca0b0b 69%,#f0270e);color:#fff7e8;text-shadow:0 .53cqw .46cqw #811717}\n.action{display:flex;align-items:center;justify-content:center;gap:2.4cqw;border-radius:4cqw;font-size:6.05cqw;width:100%;height:15.2cqw;transform:skewX(-6deg);margin-bottom:1.5cqw}\n.action svg{font-size:7.3cqw;filter:drop-shadow(0 .42cqw .45cqw #701212)}\n.action:active{translate:0 .89cqw;filter:brightness(.85)}\n#launchRow{display:grid;grid-template-columns:1fr 1fr;gap:2.4cqw}\n#start{font-size:4.98cqw;gap:1.28cqw}\n#start svg{font-size:6.25cqw}\n#how{font-size:3.88cqw;gap:1.35cqw;background:linear-gradient(170deg,#235168,#0c283b 52%,#102334);border:.45cqw solid #77e7e0;color:#affff7;box-shadow:inset 0 .62cqw .8cqw #8ceaf935,0 .86cqw 0 #09202c}\n#how svg{font-size:5.7cqw;filter:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}\n#signal,#toast,#banner{position:absolute;pointer-events:none;left:0;right:0;text-align:center}\n#signal{top:29%;font-size:29cqw;line-height:1;z-index:2;filter:drop-shadow(0 .65cqw 0 #813205) drop-shadow(0 .88cqw .7cqw #2b0609aa);color:#ffd832;-webkit-text-stroke:.66cqw #fff6cf;paint-order:stroke fill}\n#banner{bottom:14%;font-size:6cqw;padding:2.6cqw 0 3cqw;letter-spacing:.015em;background:linear-gradient(100deg,#811114cf,#e82c13 45%,#9f0e0cdf);border-block:.48cqw solid #fcb533;text-shadow:0 2px #7f1515}\n#toast{top:17%;font-size:6.5cqw;text-shadow:0 .45cqw .5cqw #4e0d0e,0 0 2cqw #000;color:#ffe264}\n#overlay{position:absolute;inset:0;background:#04101ed1;display:grid;place-items:center;z-index:7}\n#card{width:85%;padding:6cqw;border-radius:5cqw;background:linear-gradient(156deg,#3b2724ee,#17151bf7);border:.45cqw solid #ffe4ba77;text-align:center;box-shadow:0 2cqw 10cqw #13060b88}\n#card h2{color:#ffdc54;margin:0 0 3cqw;font-size:9.1cqw}\n#details{font-size:4cqw;font-weight:600;line-height:1.52;margin-bottom:5cqw;white-space:pre-line}\n#retry,#home{font-size:4.3cqw;font-weight:800;display:inline-block;margin:4cqw 2cqw 0;padding:1.3cqw}\n#fail{position:absolute;inset:30% 6%;background:#29171b;padding:5%;z-index:8}\n#boot{position:absolute;inset:0;display:grid;place-content:center;text-align:center;gap:4cqw;background:radial-gradient(ellipse at 50% 34%,#1d4b63,#081521 75%);z-index:7}\n#boot b{font-size:9cqw}#boot em{color:#7ef8ee}#boot small{font-weight:700;font-size:4cqw;color:#ffdfab}\n#boot:after{content:\"\";height:1.6cqw;background:repeating-linear-gradient(115deg,#ff611d 0 2cqw,transparent 2.1cqw 3cqw);animation:loading 1s linear infinite}\n@keyframes loading{to{background-position:30cqw 0}}\n@media(prefers-reduced-motion:reduce){#boot:after{animation:none}}\n@media (prefers-reduced-motion:reduce){#speed{display:none}}\n#browse,#back{\n background:#21181aeb;border:1px solid #fff3da88;border-radius:3cqw;font-size:3.26cqw;\n padding:2cqw 2.45cqw;letter-spacing:.03em;font-weight:900;color:#fff4d8;box-shadow:0 .6cqw .92cqw #140b0ca6;\n}\n#back{position:absolute;left:4cqw;top:var(--top)}\n#gridView{position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#1d11168c,transparent 17%,transparent 65%,#1d1013e6 87%,#180f15)}\n#gridView button{pointer-events:all}\n#shelf,#award{display:flex;align-items:center;justify-content:center;gap:1.75cqw;color:#ffdd64;font-weight:900;text-shadow:0 2px 2px #4d1f0c}\n#shelf{position:absolute;right:4cqw;top:var(--top);font-size:4.7cqw;background:#21181aeb;border:1px solid #fff3da88;border-radius:3cqw;padding:1.1cqw 2.45cqw}\n#shelf svg{width:5.95cqw;height:5.55cqw}\n#award{font-size:4.6cqw;margin:-.5cqw 0 3cqw;padding:1.5cqw 0;background:linear-gradient(90deg,transparent,#74411b,transparent)}\n#award svg{width:8cqw;height:7.45cqw}\n#controls{position:absolute;bottom:var(--safe);text-align:center;left:6cqw;right:6cqw}\n#driver{font-size:7.3cqw;line-height:1.04;color:#fff1c8;text-shadow:0 .6cqw .64cqw #180806}\n#trait{font-size:3.52cqw;font-weight:700;line-height:1.25;color:#ffe4bd;margin:1.85cqw 0 4cqw}\n#prev,#next{position:absolute;top:44%;font-size:10cqw;background:#23101ac7;color:#fff2cb;border:1px solid #fff1bb91;border-radius:50%;height:10cqw;width:10cqw;line-height:6cqw;padding:0 0 1.6cqw}\n#prev{left:2cqw}#next{right:2cqw}\n#brand{font-size:5.41cqw;gap:1.69cqw}\n#bar{gap:2.1cqw}\n#circuit{position:absolute;top:calc(var(--top) + 1.3cqw);left:31.55%;height:9.55cqw;width:18cqw;z-index:6;pointer-events:none}\n#progress{visibility:hidden}\n#hud{gap:2.95cqw}\n#circuit circle{stroke:#150b14;stroke-width:1.95}\n#circuit .mine{stroke:#fff1c1;stroke-width:2.65}\n#who{font-weight:900;color:#ffdc62;letter-spacing:.015em;font-size:4.7cqw;line-height:1.22;margin:0 auto 1.45cqw;text-shadow:0 2px 4px #271006}\n#who:after{content:\"  ›\";font-size:1.12em}\n#who{display:block}\n#chooseAgain{font-weight:800;font-size:4.25cqw;color:#ffdc62;display:inline-block;margin:4cqw 1cqw 0;padding:1.4cqw}\n#crewDots{display:flex;justify-content:center;gap:1.2cqw;margin:0 auto 2.8cqw}\n#crewDots button{position:relative}\n#crewDots svg{display:none}\n#crewDots .hasCup svg{display:block;position:absolute;z-index:1;right:.21cqw;top:0;width:4.4cqw;height:4.2cqw;filter:drop-shadow(0 .3cqw .38cqw #4c2318)}\n#tryCat{position:absolute;top:calc(var(--top) + 13cqw);left:50%;transform:translateX(-50%);background:#4b2615e3;border:1px solid #ffd36f;padding:1.89cqw 3.2cqw;color:#ffe1a0;white-space:nowrap;font-size:3.85cqw;font-weight:bold;border-radius:5cqw}\n#gridView #trait{margin-bottom:1.5cqw}\n#banner{font-size:5.65cqw}\n#gridView button:active,#browse:active{filter:brightness(.76)}\n#foot h1{font-size:9.65cqw}\n#foot p{font-size:3.95cqw}\n#foot small{display:inline-block;font-size:3.48cqw;color:#ffdb58;font-weight:900;letter-spacing:.15em;margin-bottom:1.72cqw;text-shadow:0 .52cqw .6cqw #321307}\n#warn{position:absolute;top:19%;left:50%;transform:translateX(-50%) skewX(-5deg);color:#fff3d3;background:#661934f5;border:1px solid #ffc396;padding:1.68cqw 3.28cqw;border-radius:2cqw;white-space:nowrap;font-size:4.39cqw;text-shadow:0 1px 2px #3a0812}\n#toast{top:12%}\n@media(min-aspect-ratio:3/5){#foot h1{font-size:8.45cqw}#foot p{margin-bottom:2.8cqw}#foot small{margin-bottom:.82cqw;font-size:3.1cqw}}\n@media(min-aspect-ratio:11/20){\n #who{font-size:4cqw}\n #gridView #driver{font-size:6.14cqw}\n #gridView #trait{font-size:3.24cqw}\n #gridView #crewDots{margin-bottom:1.62cqw}\n #gridView #raceNow{height:12.45cqw}\n #foot #info{display:none}\n #foot small{display:none}\n #foot h1{font-size:7.3cqw;margin-bottom:1.28cqw}\n #foot h1:after{content:\"\";color:#ffcf56;font-size:.74em}\n #foot p{margin-bottom:2.38cqw;font-size:3.55cqw}\n}\n#banner:after{content:attr(data-tip);display:block;font:700 3.8cqw/1.26 Arial,sans-serif;letter-spacing:0;margin-top:1.55cqw;color:#fff4d9}\n#gasTip{position:absolute;bottom:calc(var(--safe) + 25cqw);right:3.6%;background:#092839f5;color:#8effea;font-size:4cqw;padding:2.3cqw 3.5cqw;border:1px solid #6affec;border-radius:2.5cqw;pointer-events:none;z-index:3}\n#gasTip:after{content:\"\";position:absolute;right:5.4cqw;top:100%;border:2cqw solid transparent;border-top-color:#6affec}\n#card.instructions{width:91%;padding:5cqw}\n#card.instructions h2{font-size:7.95cqw}\n#guide{text-align:left;font-size:3.86cqw;font-weight:bold}\n#guide p{line-height:1.32;color:#c5e1ec;margin:0 0 3cqw}\n#guide .tip{font-size:3.48cqw;margin:3.6cqw 0 4cqw;color:#bad7e5}\n#guide b{color:#74fbe9}\n#bindings{display:grid;grid-template-columns:1fr auto;align-items:center;gap:1.3cqw 0}\n#bindings div{text-align:right;font-size:3.6cqw;color:#94b1c0}\nkbd{display:inline-grid;place-items:center;min-width:6.8cqw;padding:.85cqw 1.33cqw;color:#fffbef;background:#294356;border:.32cqw solid #7295ab;border-radius:1.28cqw;box-shadow:0 .42cqw 0 #031522;font:800 3.57cqw/1.12 Arial,sans-serif}\n#autoToggle{margin:3.4cqw 0 0;width:100%;border:1px solid #579196;background:#11343f;padding:2cqw 3cqw;border-radius:2.58cqw;display:flex;justify-content:space-between;font-size:4cqw}\n#autoToggle span{color:#c1d5de;display:flex;align-items:center;gap:1.7cqw;font-size:3.65cqw}\n#autoToggle span:after{content:\"\";width:10cqw;height:5.6cqw;border-radius:3cqw;background:radial-gradient(circle at 2.8cqw,#f4fbff 1.87cqw,transparent 2.1cqw),#526879}\n#autoToggle[aria-pressed=true] span{color:#7bffed}\n#autoToggle[aria-pressed=true] span:after{background:radial-gradient(circle at 7.2cqw,#0c3636 1.87cqw,transparent 2.1cqw),#70ffdf}\n#gauge{pointer-events:none;position:absolute;bottom:calc(var(--safe) + 26cqw);left:50%;transform:translateX(-50%) skewX(-7deg);display:flex;align-items:center;padding:1.35cqw 3.2cqw 1.3cqw 2.4cqw;border:1px solid #fff1d893;border-radius:3cqw;background:linear-gradient(#392426ed,#1c1014ef);color:#fff3dc;box-shadow:0 .65cqw 1cqw #220a0a60;gap:1.2cqw}\n#gauge b{font-size:5.7cqw;min-width:8.1cqw;text-align:right;font-variant-numeric:tabular-nums}\n#gauge span{font-size:3.05cqw;font-weight:800;white-space:nowrap;letter-spacing:-.02em}\n#gauge svg{width:4.7cqw;height:4.7cqw;margin-left:1.6cqw;color:#ffc857}\n#gauge.bang{background:#9e1d11e8;border-color:#ffc46d}\n#gauge.bonus{background:#653007ee;color:#fff077;border-color:#ffdc54;box-shadow:0 0 3cqw #ffb324cf}\n#bends{display:flex;gap:.92cqw;margin-left:.23cqw}\n#bends i{background:#684f4b;border:1px solid #fff3cc71;transform:skewX(-11deg);width:2.33cqw;height:3.59cqw;border-radius:.58cqw}\n#bends .current{background:#fff7d1}\n#bends .won{background:#ffcc27;box-shadow:0 0 1.26cqw #ff9200}\n#bends .lost{background:#c53020;border-color:#ff735d}\n@media(min-aspect-ratio:3/5){#gauge{bottom:calc(var(--safe) + 24.7cqw);padding-block:1cqw}}\n@media(prefers-reduced-motion:reduce){#kart.hit:after{display:none}}\n#pourPanel{--aqua:#65fff0;pointer-events:none;position:absolute;left:50%;bottom:calc(var(--safe) + 37.2cqw);display:flex;align-items:center;gap:1.75cqw;padding:1.76cqw 3.28cqw 2.45cqw;transform:translateX(-50%) skewX(-5deg);color:var(--aqua);background:linear-gradient(#12414af5,#091e28f2);border:1px solid var(--aqua);border-radius:2.5cqw;white-space:nowrap;box-shadow:0 .72cqw 1.4cqw #190a0980;overflow:hidden}\n#pourPanel svg{width:7.6cqw;height:4.2cqw;fill:none}\n#pourPanel b{font-size:4.25cqw}\n#pourValue{font-size:3.64cqw;font-weight:800;color:#fff9de}\n#pourFill{position:absolute;height:1.12cqw;bottom:0;left:0;background:var(--aqua);box-shadow:0 -1px 5px var(--aqua)}\n#pourPanel.earned{--aqua:#ffdd6b;background:linear-gradient(#6c4011ed,#3e200aee)}\n#pourPanel.offLine{--aqua:#ffbb69;background:#452313eb}\n#fire .boostLabel{position:absolute;bottom:.4cqw;left:50%;transform:translateX(-50%) skewX(-6deg);font:900 3.5cqw/1 Arial,sans-serif;color:#092431;background:#79fff0;white-space:nowrap;padding:.8cqw 1.52cqw;border:1px solid #fff9ce;border-radius:1.45cqw;box-shadow:0 .41cqw .92cqw #36151999;pointer-events:none}\n@media(min-aspect-ratio:11/20){#pourPanel{bottom:calc(var(--safe) + 35cqw)}}\n@media(min-aspect-ratio:3/5){#pourPanel{bottom:calc(var(--safe) + 33.25cqw)}}\n\n\nbody{background:radial-gradient(ellipse at 50% 30%,#295164,transparent 71%),repeating-linear-gradient(130deg,#0d1822 0 25px,#0b161f 25px 27px)}\n#kart:before{content:\"\";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#061522af 0%,transparent 14%);z-index:1}\n#brand b{font-size:1.04em;border-radius:.72cqw;background:#ff4e21;padding:.21cqw 1.48cqw .53cqw;color:#fffcf0;transform:skewX(-9deg)}\n#brand em{color:#7ef8ee}\n#foot{background:linear-gradient(transparent,#071a29cc 27%,#05111df5 71%);padding-top:10cqw}\n#foot h1{color:#fff7e2;font-size:10.72cqw;letter-spacing:-.052em}\n#foot p{color:#c3e3ed;font-size:3.74cqw}\n#who{color:#7dfff2}\n#bar .utility,#browse,#back,#card,#gauge{background:linear-gradient(160deg,#18374bf5,#091a2afa);border-color:#b0d1db9c}\n#climb{position:absolute;bottom:calc(var(--safe) + 37.2cqw);left:50%;transform:translateX(-50%) skewX(-7deg);color:#abfff8;background:#052032ef;display:flex;align-items:center;gap:2.5cqw;white-space:nowrap;letter-spacing:.066em;font:900 3.28cqw Arial,sans-serif;border:1px solid #45e8e4;border-radius:2cqw;padding:1.16cqw 3cqw;pointer-events:none}\n#climb b{font-size:4.08cqw;font-variant-numeric:tabular-nums;color:#fff}\n#climb.runway{background:#46210eef;border-color:#ffc653;color:#ffcc55}\n#climb.strike{background:linear-gradient(#a62616,#520e11);color:#fff3c9;border-color:#ff8c43}\n#climb.rolling{background:linear-gradient(#78270a,#441706);color:#ffd164;border-color:#ff9c33}\n#climb.spray{background:linear-gradient(#0b5981,#06304c);color:#aff7ff;border-color:#65ddff}\n#climb.verge{background:linear-gradient(100deg,#ad3108,#491607);color:#fff3ce;border-color:#ffab4a}\n#climb.verge b{min-width:9cqw;text-align:right}\n#toast{font-size:6.14cqw;top:11.2%}\n#details{line-height:1.37}\n@media(min-aspect-ratio:11/20){#foot h1{font-size:8.84cqw}#climb{bottom:calc(var(--safe) + 35.6cqw)}}\n/* A short toggle row keeps the two launch controls in their original places. */\n#brand{font-size:5.21cqw}\n#browse,#back,#prev,#next{min-height:40px}\n#prev,#next{min-width:40px}\n#foot{padding:9cqw 5cqw var(--safe);background:linear-gradient(transparent,#071a29cf 21%,#05111df5 70%)}\n#foot h1{font-size:8.5cqw;margin:0 0 1.15cqw;letter-spacing:-.04em}\n#foot p{font-size:3.47cqw;line-height:1.2;margin-bottom:2.55cqw}\n#classes,#config,#duel,#towerStart,#classes button,#quickGas,#rematch>div,#timing,#fork{display:flex;align-items:center}\n#classes{gap:.7cqw;padding:.82cqw;background:#04101ef2;border:.32cqw solid #5b7788;border-radius:3.5cqw}\n#classes button{font-weight:850;font-size:4.15cqw;height:10cqw;justify-content:center;flex:1;gap:1.6cqw;color:#c0d5df;border-radius:2.67cqw}\n#classes #freeRun{flex:1.33}\n#classes [aria-pressed=true]{color:white;box-shadow:inset 0 0 0 .36cqw #6ae7dd,inset 0 .5cqw 1cqw #affffa33;background:linear-gradient(#1b5b69,#124351)}\n#classes #cupRun[aria-pressed=true]{color:#fff3dc;box-shadow:inset 0 0 0 .36cqw #ffd778,inset 0 .5cqw 1cqw #ffad4633;background:linear-gradient(#984017,#6d250e)}\n#classes svg{font-size:5.6cqw}\n#config{justify-content:space-between;margin:.86cqw .38cqw 1.32cqw}\n#quickGas,#who{height:10.1cqw;margin:0;font-size:4.04cqw;font-weight:800;white-space:nowrap;letter-spacing:0}\n#quickGas{gap:1.6cqw;color:#d4e4eb}\n#quickGas i{display:block;width:10.2cqw;height:5.93cqw;border:1px solid #88a5b8;border-radius:5cqw;background:radial-gradient(circle at 2.92cqw 50%,#e0eaf0 1.88cqw,transparent 2.06cqw),#385066}\n#quickGas[aria-pressed=true]{color:#83ffed}\n#quickGas[aria-pressed=true] i{border-color:#adfff7;background:radial-gradient(circle at 7cqw 50%,#0b2936 1.87cqw,transparent 2.04cqw),#73ffe6}\n#duel,#towerStart{position:absolute;z-index:4;left:3.3cqw;top:calc(var(--top) + 12.35cqw);font-size:3.06cqw;padding:1.94cqw 2.37cqw;border:1px solid #99d9eff0;border-radius:2.9cqw;background:#092137ec;font-weight:900;color:#c1efff;gap:1.42cqw;min-height:34px}\n#towerStart{left:auto;right:3.3cqw}\n#duel svg,#towerStart svg{fill:none;font-size:4.48cqw}\n#crewDots{gap:2.15cqw;margin-bottom:3.5cqw}\n#crewDots button{display:flex;align-items:center;justify-content:center;min-width:15.1cqw;height:14.5cqw;min-height:44px;background:linear-gradient(152deg,#25415a,#0c1928);padding:.9cqw;border-radius:3.37cqw;border:.6cqw solid var(--pin);box-shadow:0 .6cqw 1.4cqw #061721c4}\n#crewDots button img{width:12.15cqw;height:12.15cqw;object-fit:cover;border-radius:2.38cqw}\n#crewDots button img+img{margin-left:-3.24cqw;clip-path:polygon(25% 0,100% 0,100% 100%,0 100%)}\n#crewDots button[aria-pressed=true]{outline:.61cqw solid #fff4d3;outline-offset:.61cqw;box-shadow:0 0 3cqw var(--pin)}\n#crewDots .hasCup svg{width:6.37cqw;height:6.37cqw;right:-1.6cqw;top:-2cqw}\n#gridView #trait{margin-bottom:3.1cqw}\n#gridView{background:linear-gradient(180deg,#1d11168c,transparent 17%,transparent 62%,#091727fa 85%,#081623)}\n#gasTip{right:21.7%}\n/* Keep the right side above the gates clear for the foreman's face. */\n#kart.driving #sound{position:absolute;left:0;top:calc(100dvh - var(--top) - var(--safe) - 35cqw)}\n#kart.driving #hud{margin-right:12.1cqw}\n@media (hover:hover) and (pointer:fine){\n #kart.keyboard.driving #sound{top:calc(100dvh - var(--top) - 24.9cqw)}\n #kart.keyboard #gauge{bottom:15cqw}\n #kart.keyboard #climb,#kart.keyboard #pourPanel{bottom:26.3cqw}\n #kart.keyboard #gasTip{bottom:16cqw;right:32%}\n}\n#timing,#attack,#fork{position:absolute;pointer-events:none}\n#timing{top:calc(var(--top) + 14.2cqw);left:3.1cqw;right:3.1cqw;z-index:2;justify-content:space-between;font-size:3.44cqw;font-weight:800;font-variant-numeric:tabular-nums}\n#timing span{border-radius:1.95cqw;background:#071a2aed;padding:1.33cqw 2.1cqw;white-space:nowrap;border:1px solid #ffebb78c;box-shadow:0 .5cqw 1cqw #1312246e}\n#timing #gap{border-left:.97cqw solid var(--racer,#ffd571)}\n#timing #ghostGap{border-color:#78dffa;color:#9beaff;margin-left:auto}\n#attack{top:31%;height:34%;width:5.8%;background:linear-gradient(90deg,var(--racer),transparent);mask-image:linear-gradient(transparent,#000,transparent);left:0;opacity:.86;z-index:1}\n#attack.right{left:auto;right:0;transform:scaleX(-1)}\n#toast{top:max(13.8%,calc(var(--top) + 22.2cqw));font-size:5.45cqw}\n#warn{top:max(20%,calc(var(--top) + 30.7cqw))}\n#fork{top:24%;left:5cqw;right:5cqw;justify-content:space-between;font-size:3.88cqw;font-weight:900;letter-spacing:.03em}\n#fork span,#fork b{background:#1d1209eb;padding:1.8cqw 2.65cqw;border-radius:2.1cqw;border:.43cqw solid currentColor;color:#ffcd62;box-shadow:0 .52cqw 1.2cqw #10121a8e}\n#fork b{color:#71fff0;background:#032636ed}\n#card{max-height:calc(100dvh - var(--top) - var(--safe));overflow:auto;touch-action:pan-y;scrollbar-width:thin}\n#card *{touch-action:pan-y}\n#card:not(.instructions){width:90%;padding:4.5cqw 5cqw}\n#card:not(.instructions) h2{margin-bottom:2.1cqw}\n#details{margin:0 auto 2.8cqw;line-height:1.37;font-variant-numeric:tabular-nums}\n#rematch{margin-bottom:3.7cqw}\n#rematch strong{display:block;font-size:4cqw;color:#ffda65;line-height:1.24;margin:2.2cqw auto 2.6cqw}\n#rematch>div{gap:2.4cqw}\n#rematch button,#personal{font-size:3.73cqw;font-weight:800;min-height:11.35cqw;flex:1;color:#acfff2;background:linear-gradient(#154655,#0c2836);border:1px solid #56dacf;border-radius:2.55cqw}\n#rematch button:disabled{opacity:.52}\n#duelBox{font-size:4cqw;background:linear-gradient(140deg,#18374b,#071929);border:1px solid #729db4;color:#fff4d7;border-radius:4cqw;width:89cqw;max-height:92dvh;padding:6cqw;touch-action:pan-y;box-shadow:0 4cqw 18cqw #020b18}\n#duelBox::backdrop{background:#020c19cd}\n#duelBox h2{color:#ffdc54;font-size:7.6cqw;margin:0 0 4cqw;text-align:center;padding:0 6cqw}\n#exitDuel{position:absolute;top:2cqw;right:2cqw;width:10cqw;height:10cqw;font-size:8cqw;color:#ffe9bb}\n#duelBox p{line-height:1.35;color:#c9e6f4}\n#personal{width:100%;margin-bottom:4cqw}\n#duelBox label{font-weight:800}\n#duelCode{margin-top:2cqw;user-select:text;touch-action:pan-y;resize:none;background:#031324;border:1px solid #7195a4;color:#b1ffe9;border-radius:2.24cqw;padding:2cqw;width:100%;height:19cqw;min-height:57px;font:500 max(16px,3.55cqw)/1.25 monospace}\n#duelBox #duelStatus{color:#ffdb78;font-size:3.67cqw;min-height:4cqw}\n#duelBox #goDuel{font-size:4.75cqw}\n#saveDuel{margin:3.88cqw auto 0;color:#9bfff2;border:1px solid #6abfb6;font-weight:800;font-size:3.82cqw;width:100%;border-radius:2.86cqw;min-height:11.2cqw;background:#113748}\n#rotate{display:none}\n@media(min-aspect-ratio:3/5){\n #kart.driving #sound{top:calc(100dvh - var(--top) - var(--safe) - 33.25cqw)}\n}\n@media(min-aspect-ratio:11/20){\n #foot{padding-bottom:max(2.6cqw,env(safe-area-inset-bottom))}\n #foot h1{font-size:6.57cqw;margin-bottom:1.86cqw}\n #classes button,#quickGas,#who{height:9.15cqw}\n #config{margin:.5cqw .3cqw .8cqw}\n #foot .action{height:13.6cqw}\n #crewDots button{height:12.6cqw}\n #crewDots button img{width:10.9cqw;height:10.9cqw}\n #gridView #crewDots{margin-bottom:2.37cqw}\n #gridView #trait{margin-bottom:2.6cqw}\n #details{font-size:3.69cqw;line-height:1.29;margin-bottom:1.2cqw}\n #card h2{font-size:7.7cqw}\n #award{margin-bottom:1.7cqw}\n #guide .tip{margin:2.6cqw 0 3cqw}\n #chooseAgain,#home,#retry{margin-top:2.5cqw}\n}\n@media (orientation:landscape) and (max-height:570px) and (min-aspect-ratio:6/5){\n #rotate{display:flex;position:absolute;left:2vw;max-width:calc((100vw - 64dvh)/2 - 4vw);align-items:center;flex-direction:column;gap:12px;text-align:center;font-weight:800;font-size:clamp(12px,2.1vw,22px);color:#abfff6;z-index:3}\n #rotate svg{height:44px;width:42px;fill:none}\n #brand{font-size:4.45cqw}\n #duel,#towerStart{top:calc(var(--top) + 39px)}\n #crewDots button{min-width:42px;min-height:38px}\n #crewDots{gap:1.7cqw}\n #tryCat{top:calc(var(--top) + 41px)}\n}\n\n#towerView{display:flex;align-items:center;justify-content:center;gap:2cqw;min-height:max(36px,9.3cqw);font-size:max(14px,3.8cqw);font-weight:800;margin:0 auto 2.7cqw;width:100%;border:1px solid #6f9cae;border-radius:2.55cqw;color:#dbfaff;background:#112f43}\n#towerView svg{width:5cqw;height:5cqw}\n#towerProgress{color:#ffdc54;font-variant-numeric:tabular-nums}\n#outlook{width:min(100vw,64dvh);height:100dvh;max-height:none;max-width:none;padding:0;border:0;margin:auto;overflow:hidden;color:#fdf7e4;background:#091724;container-type:inline-size}\n#outlook::backdrop{background:#071520df}\n#lookout{position:absolute;inset:0;width:100%;height:100%}\n#outlook h2{position:absolute;inset:0 0 auto;text-align:center;margin:0;padding:calc(var(--top) + 3cqw) 0 11cqw;font-size:7.6cqw;background:linear-gradient(#071621e3,transparent);text-shadow:0 .4cqw 1cqw #001728}\n#buildControl{position:absolute;inset:auto 0 0;padding:10cqw 7cqw var(--safe);background:linear-gradient(transparent,#071a29eb 27%,#05111d 87%)}\n#stageLabel{display:flex;justify-content:space-between;font-size:max(14px,4cqw);margin:2cqw 0 0}\n#stagePercent{color:#ffda50;font-weight:900;font-variant-numeric:tabular-nums}\n#historySlider{display:block;width:100%;height:max(30px,8cqw);cursor:pointer;margin:0;accent-color:#70ffea;user-select:auto}\n#closeOutlook{margin:2cqw auto 0;width:100%;height:max(42px,11cqw);font-size:max(16px,4.5cqw)}\n\n#kart{--ivory:#fff6e2;--stick:clamp(104px,30cqw,161px);--boost:clamp(72px,21.5cqw,114px)}\n#fire{isolation:isolate}\n#fire span{position:absolute}\n#kart #toast.beside{right:29%;font-size:4.85cqw}\n#kart.driving #sound{top:calc(100dvh - var(--top) - var(--safe) - var(--stick) - 12cqw)}\n#kart.driving #gasTip{bottom:calc(var(--safe) + var(--stick) + 2.7cqw);right:6%;font-size:3.37cqw}\n#kart.driving #gauge{display:grid;grid-template-columns:auto auto;justify-content:center;gap:.7cqw 1cqw;left:46.5%;bottom:calc(var(--safe) + var(--stick)/2 + 1.17cqw);transform:translate(-50%,50%) skewX(-5deg);padding:1.55cqw 1.9cqw;width:28.4cqw}\n#kart #gauge b{font-size:6.16cqw;line-height:1;min-width:11.5cqw}\n#kart #gauge span{font-size:3.3cqw}\n#kart #gauge svg{margin:0;justify-self:end}\n#kart #bends{gap:.7cqw;margin:0}\n#kart #bends i{width:2.06cqw;height:3.26cqw}\n#kart.driving #pad{pointer-events:none;position:absolute;display:block;bottom:0;top:0;left:0;right:0;transform:none;width:auto;height:auto;filter:none;z-index:4}\n#kart #pad #fire,#kart #stick{pointer-events:auto;position:absolute;cursor:pointer;touch-action:none}\n/* Keep both thumb targets level above the home indicator. */\n#kart.driving #pad #fire{bottom:calc(var(--safe) + 1.17cqw + (var(--stick) - var(--boost))/2);left:max(6.6cqw,env(safe-area-inset-left));width:var(--boost);height:var(--boost);border-radius:50%;background:#260504c7;box-shadow:0 .9cqw .75cqw #14040280,0 0 4cqw #ff140e77,inset 0 0 2.71cqw #fd1e1e55;filter:none;color:var(--ivory);-webkit-touch-callout:none;transition:scale .1s,box-shadow .14s}\n#kart #fire:before,#kart #fire:after{display:block;position:absolute;inset:0;border-radius:50%;z-index:-1;border:0;box-shadow:none;content:''}\n#kart #fire:before{background:conic-gradient(#ff3220 var(--arc,100%),#723128cf 0);mask:radial-gradient(transparent 59%,#000 61%)}\n#kart #fire:after{inset:7.8%;background:radial-gradient(ellipse at top,#a42512f7,#310807f2 65%,#140403);filter:none;box-shadow:inset 0 .48cqw .73cqw #ff8c5587,inset 0 0 2cqw #e42116a8}\n#kart #fire .bolt{position:absolute;width:42%;height:64%;top:18%;left:50%;translate:-50% 0;fill:#ff2311;stroke:#fff1cf;stroke-width:5;stroke-linejoin:round;filter:drop-shadow(0 0 .45cqw #ffb568) drop-shadow(0 0 1.13cqw #ff2111);pointer-events:none}\n#kart.driving #pad #fire[aria-disabled=true]:not(.burning){box-shadow:0 .7cqw 1cqw #15060477;filter:saturate(.55) brightness(.77)}\n#kart #fire.cool:after{background:radial-gradient(ellipse at top,#401916,#180b09ed);box-shadow:inset 0 0 1.1cqw #ff846647}\n#kart #fire.cool .bolt{top:-10%;width:26%;height:38%;opacity:1}\n#kart #fire.burning:after{background:radial-gradient(ellipse at top,#ff4917,#a70702)}\n#kart.driving #pad #fire.held{scale:.93}\n#kart.driving #fire span{font:1000 calc(var(--boost)*.42)/1 'Arial Black',Arial,sans-serif;margin-top:9%;text-shadow:0 0 .71cqw #ff5e39;pointer-events:none}\n#kart.driving #fire .boostLabel{bottom:-2.9cqw;font-size:2.65cqw;background:#ffddaa;color:#4e1407}\n#kart #stick{right:max(4.1cqw,env(safe-area-inset-right));bottom:calc(var(--safe) + 1.17cqw);width:var(--stick);height:var(--stick);border-radius:50%;border:clamp(1.7px,.53cqw,3px) solid #d5c1b292;background:radial-gradient(ellipse at 41% 32%,#351e172e,#160d0a4d 60%,#0a04036b);box-shadow:0 .31cqw .35cqw #0d04034a,inset 0 .46cqw 1.9cqw #12080458;display:grid;place-items:center;perspective:46cqw;isolation:isolate;-webkit-touch-callout:none}\n#stick:before{content:'';position:absolute;inset:-2.1cqw;border-radius:50%}\n#stick i{position:absolute;top:4.5%;left:43.9%;width:12.2%;height:8.36%;clip-path:polygon(50% 0,100% 100%,0 100%);background:#d7bfb1a1;transform-origin:50% 545%}\n#stick i:nth-child(2){transform:rotate(90deg)}\n#stick i:nth-child(3){transform:rotate(180deg)}\n#stick i:nth-child(4){transform:rotate(270deg)}\n#stick i.on{background:#fff4d8}\n#stick .cap{position:absolute;border-radius:50%;width:44%;aspect-ratio:1;pointer-events:none;background:radial-gradient(ellipse at 40% -9%,#fff4e7,#dfcebd 39%,#c7af9c 67%,#9c7d68 100%);border:1px solid #fff2d88a;box-shadow:inset .18cqw .52cqw .45cqw #fff7ebc7,inset -.08cqw -.48cqw .48cqw #765a4666,0 .61cqw .1cqw #755746,var(--tilt,0px) 1.61cqw 1.46cqw #110604a1,0 .65cqw 3cqw #13090487;transition:transform .125s cubic-bezier(.17,.8,.33,1),box-shadow .12s}\n#kart #stick.held:not(.braking){border-color:#fae3c9cc}\n#stick.held .cap{transition:none}\n#kart #stick.braking{border-color:#ff7966;box-shadow:inset 0 -.65cqw 3cqw #e21a136b}\n@media (hover:hover) and (pointer:fine){#kart.keyboard #stick{opacity:.64;scale:.76;transform-origin:bottom right}}\n@media(prefers-reduced-motion:reduce){#stick .cap,#kart.driving #pad #fire{transition:none}}\n\n</style></head>\n<body>\n<aside id=\"rotate\"><svg viewBox=\"0 0 42 46\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.8\"><rect x=\"14\" y=\"12\" width=\"18\" height=\"31\" rx=\"3\"/><path d=\"M20 38h6M3 19C3 9 10 4 20 4m-5-3 6 3-5 5\"/></svg>Поверни телефон вертикально</aside>\n<main id=\"kart\">\n<div id=\"boot\" role=\"status\"><b class=\"heavy\">HODMAN <em>KART 8</em></b><small>Загружаем «Вахта-центр»…</small></div>\n<svg style=\"position:absolute;width:0;height:0\" aria-hidden=\"true\">\n <symbol id=\"lensIcon\" viewBox=\"0 0 24 24\"><path d=\"M3 6h4l2-3h6l2 3h4q2 0 2 2v11q0 2-2 2H3q-2 0-2-2V8q0-2 2-2Z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"/><circle cx=\"12\" cy=\"13\" r=\"4.3\" stroke=\"currentColor\" stroke-width=\"2\" fill=\"none\"/></symbol>\n <symbol id=\"flag\" viewBox=\"0 0 28 28\"><path d=\"M3 26 7 3h20l-3 15H7l-1.6 8z\" fill=\"#17151a\" stroke=\"#fff4dd\" stroke-width=\"1.5\" stroke-linejoin=\"round\"/><path d=\"M8 4h4l-1 4H7zm8 0h4l-1 4h-4zm-5 4h4l-1 4h-4zm8 0h4l-1 4h-4zM7 12h3l-1 4H6zm7 0h4l-1 4h-4z\" fill=\"#fff7eb\"/></symbol>\n <symbol id=\"arrow\" viewBox=\"0 0 80 56\"><path d=\"M6 24 31 5q6-5 7 2v10h33q5 0 5 5v12q0 5-5 5H38v10q-1 7-7 2L6 32q-5-4 0-8\" /></symbol>\n</svg>\n<canvas id=\"gl\" aria-label=\"Гонка на четырёх затирочных машинах по бетонной площадке на стройке\"></canvas>\n<div id=\"vignette\"></div><div id=\"speed\"></div>\n<header id=\"bar\"><div id=\"brand\" class=\"heavy\"><i></i>HODMAN <em>KART</em><b>8</b></div>\n<div id=\"hud\" hidden>\n <div class=\"plate heavy rank\" aria-label=\"Место\"><svg><use href=\"#flag\"/></svg><b id=\"rank\">4</b>/4</div>\n <div id=\"progress\"><div id=\"fill\"></div><svg><use href=\"#flag\"/></svg><i id=\"dot\"></i></div>\n <div class=\"plate heavy\" id=\"lapBox\" aria-label=\"Круг\"><svg viewBox=\"0 0 24 24\"><path d=\"M6 5a9 9 0 0 0 0 14M17 19a9 9 0 0 0 0-14\" stroke=\"currentColor\" stroke-width=\"2.6\" fill=\"none\"/><path d=\"m9 2-1 8-6-5zm6 20 1-8 6 5z\"/></svg><b id=\"lap\">1</b>/2</div>\n</div>\n<button id=\"browse\">ЭКИПАЖИ</button><button class=\"utility\" id=\"sound\" aria-label=\"Выключить звук\" aria-pressed=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"M2 9h4l6-5v16l-6-5H2z\"/><g stroke=\"currentColor\" fill=\"none\" stroke-linecap=\"round\" stroke-width=\"2\"><path class=\"on\" d=\"M15 8q4 4 0 8m3-11q7 7 0 14\"/><path class=\"off\" d=\"m16 9 6 6m-6 0 6-6\"/></g></svg></button>\n<button class=\"utility\" id=\"pause\" aria-label=\"Пауза\" hidden><svg viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"4\" width=\"5\" height=\"16\" rx=\"1\"/><rect x=\"14\" y=\"4\" width=\"5\" height=\"16\" rx=\"1\"/></svg></button>\n</header>\n<button id=\"duel\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 26 26\" stroke=\"currentColor\" stroke-width=\"2.2\" fill=\"none\"><path d=\"M4 23V12a9 9 0 1 1 18 0v11l-5-3-4 3-4-3Z\"/><path d=\"M10 10v4m6-4v4\"/></svg>РЕВАНШ</button>\n<button id=\"towerStart\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#lensIcon\"/></svg>БАШНЯ</button>\n<dialog id=\"outlook\" aria-labelledby=\"outlookName\">\n <canvas id=\"lookout\" aria-label=\"Вид на башню с другого берега\"></canvas>\n <h2 class=\"heavy\" id=\"outlookName\">ВАХТА-ЦЕНТР</h2>\n <div id=\"buildControl\">\n  <div id=\"stageLabel\"><strong id=\"stageName\"></strong><output id=\"stagePercent\" for=\"historySlider\"></output></div>\n  <input id=\"historySlider\" type=\"range\" min=\"0\" max=\"100\" step=\"1\" value=\"0\" aria-label=\"Посмотреть этапы стройки\">\n  <button class=\"red action heavy\" id=\"closeOutlook\">НАЗАД</button>\n </div>\n</dialog>\n<div id=\"timing\" hidden><span id=\"gap\" hidden></span><span id=\"ghostGap\" hidden></span></div>\n<div id=\"attack\" hidden></div>\n<div id=\"gateLine\" class=\"heavy\" hidden></div>\n<div id=\"fork\" hidden><span>↖ РЫВОК</span><b id=\"route\">БЕТОН ↗</b></div>\n<section id=\"foot\">\n<h1 class=\"heavy\" id=\"raceTitle\">ВАХТА-ЦЕНТР</h1><p id=\"info\"></p>\n<div id=\"classes\" role=\"group\" aria-label=\"Режим гонки\">\n <button id=\"freeRun\" aria-pressed=\"true\">Свободный заезд</button>\n <button id=\"cupRun\" aria-pressed=\"false\"><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg>Кубок</button>\n</div>\n<div id=\"config\"><button id=\"who\"></button><button id=\"quickGas\" aria-pressed=\"false\">Автогаз<i></i></button></div>\n<div id=\"launchRow\">\n <button class=\"red action heavy\" id=\"start\"><svg><use href=\"#flag\"/></svg>НА СТАРТ</button>\n <button class=\"action heavy\" id=\"how\" aria-haspopup=\"dialog\"><svg viewBox=\"0 0 26 24\" aria-hidden=\"true\"><path d=\"M8 5h10q4 0 5 5l1 7q0 5-4 2l-3-3H9l-3 3q-4 3-4-2l1-7q1-5 5-5Z\"/><path d=\"M6 11h5M8.5 8.5v5M16 12h.2M19 10h.2\"/></svg>УПРАВЛЕНИЕ</button>\n</div>\n</section>\n<div id=\"banner\" class=\"heavy\" hidden>СТРОЙПЛОЩАДКА &nbsp; / &nbsp; ЗАЕЗД 01</div>\n<div id=\"signal\" class=\"heavy\" role=\"status\" hidden></div>\n<div id=\"toast\" class=\"heavy\" role=\"status\" hidden></div>\n<div id=\"gasTip\" class=\"heavy\" role=\"status\" hidden>ДЖОЙСТИК ВВЕРХ · W / ↑</div>\n<section id=\"pad\" aria-label=\"Управление машиной\" hidden>\n <button id=\"fire\" aria-label=\"Буст\">\n  <svg class=\"bolt\" viewBox=\"0 0 68 100\" aria-hidden=\"true\"><path d=\"M34 4H62L43 36H62L13 95 27 53H5Z\"/></svg><span></span>\n </button>\n <div id=\"stick\" role=\"group\" aria-label=\"Джойстик\">\n  <i></i><i></i><i></i><i></i><div class=\"cap\"></div>\n </div>\n</section>\n<div id=\"overlay\" hidden><div id=\"card\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"headline\">\n<h2 class=\"heavy\" id=\"headline\"></h2><div id=\"award\" hidden><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg><span id=\"prize\"></span></div><div id=\"details\"></div>\n<div id=\"rematch\" hidden>\n <strong id=\"challengeGoal\"></strong>\n <div><button id=\"chase\">Догнать рекорд</button><button id=\"invite\">Вызвать друга</button></div>\n</div>\n<section id=\"guide\" hidden>\n <p><b>Справа</b> веди джойстик в стороны, чтобы рулить. Потяни вниз, чтобы затормозить. С автогазом машина разгоняется сама. Без него веди джойстик вверх.</p>\n <p><b>Слева</b> нажми на молнию для буста. Рулить можно одновременно. Тормоз прерывает буст.</p>\n <div id=\"bindings\">\n  <span>Газ</span><div><kbd>W</kbd> или <kbd>↑</kbd></div>\n  <span>Тормоз</span><div><kbd>S</kbd> или <kbd>↓</kbd></div>\n  <span>Повороты</span><div><kbd>A</kbd> <kbd>D</kbd> или <kbd>←</kbd> <kbd>→</kbd></div>\n  <span>Буст</span><div><kbd>Пробел</kbd> или <kbd>Shift</kbd></div>\n  <span>Пауза и подсказки</span><div><kbd>Esc</kbd> или <kbd>P</kbd></div>\n  <span>Заново</span><div><kbd>R</kbd></div>\n </div>\n <button id=\"autoToggle\" aria-pressed=\"false\">Автогаз<span id=\"autoState\">ВЫКЛ</span></button>\n <p class=\"tip\" id=\"raceTip\"></p>\n</section>\n<button id=\"towerView\" aria-haspopup=\"dialog\" hidden><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#lensIcon\"/></svg>Вид на башню <span id=\"towerProgress\"></span></button>\n<button id=\"proceed\" class=\"red action heavy\">ПРОДОЛЖИТЬ</button><button id=\"retry\">Заново</button><button id=\"chooseAgain\">Экипажи</button><button id=\"home\">В меню</button>\n</div></div>\n<dialog id=\"duelBox\" aria-labelledby=\"duelTitle\">\n <form method=\"dialog\"><button id=\"exitDuel\" aria-label=\"Закрыть\">×</button></form>\n <h2 class=\"heavy\" id=\"duelTitle\">РЕВАНШ</h2>\n <p id=\"duelHelp\"></p>\n <button id=\"personal\" hidden></button>\n <label id=\"codeLabel\" for=\"duelCode\">Код заезда друга</label>\n <textarea id=\"duelCode\" spellcheck=\"false\" maxlength=\"75000\" autocapitalize=\"off\" placeholder=\"Вставь код или ссылку\"></textarea>\n <p id=\"duelStatus\" role=\"status\"></p>\n <button class=\"red action heavy\" id=\"goDuel\">НА СТАРТ</button>\n <button id=\"saveDuel\" hidden>Скачать игру с призраком</button>\n</dialog>\n<div id=\"fail\" hidden>Для гонки нужен WebGL. Открой файл в браузере с аппаратным ускорением.</div>\n<svg id=\"circuit\" hidden viewBox=\"0 0 109 54\" aria-label=\"Положение гонщиков, две петли и две насыпи\">\n<path id=\"mapBase\" fill=\"#260f17ad\" stroke=\"#1b0c13\" stroke-width=\"9\"/>\n<path id=\"mapLine\" fill=\"none\" stroke=\"#ffecd2\" stroke-width=\"4\"/>\n<path id=\"mapLoops\" fill=\"none\" stroke=\"#ffb535\" stroke-width=\"5.6\" stroke-linecap=\"round\"/>\n<path id=\"mapRamps\" fill=\"none\" stroke=\"#ff7d19\" stroke-width=\"5.5\"/>\n<path id=\"mapFlag\" stroke=\"#fff\" stroke-width=\"4\"/>\n<path id=\"patchMap\" fill=\"none\" stroke=\"#39f8e9\" stroke-linecap=\"round\" stroke-width=\"7\"/>\n<circle id=\"pin3\" r=\"6.8\" fill=\"#fd62b0\"/><circle id=\"pin2\" r=\"6.2\" fill=\"#ffbd26\"/>\n<circle id=\"pin1\" r=\"6.3\" fill=\"#45aeff\"/><circle id=\"pin0\" r=\"8\" fill=\"#ff3024\"/>\n</svg>\n<div id=\"climb\" hidden><span id=\"zone\"></span><b id=\"meters\"></b></div>\n<div id=\"warn\" hidden class=\"heavy\"></div>\n<div id=\"pourPanel\" hidden>\n <svg aria-hidden=\"true\" viewBox=\"0 0 42 22\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.4\">\n  <circle cx=\"11\" cy=\"11\" r=\"9\"/><circle cx=\"31\" cy=\"11\" r=\"9\"/>\n  <path d=\"m7 7 8 8m-8 0 8-8m12 0 8 8m-8 0 8-8\"/>\n </svg>\n <b class=\"heavy\" id=\"pourName\"></b><span id=\"pourValue\"></span>\n <div id=\"pourFill\"></div>\n</div>\n<div id=\"gauge\" hidden>\n <b class=\"heavy\" id=\"kmh\">0</b><span>км/ч</span>\n <svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M5 21v-9a7 7 0 0 1 14 0v5m-4-3 4 5 4-5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>\n <div id=\"bends\"><i></i><i></i><i></i><i></i></div>\n</div>\n<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\"><defs>\n <linearGradient id=\"goldCup\"><stop stop-color=\"#f8a219\"/><stop offset=\".39\" stop-color=\"#fff5aa\"/><stop offset=\"1\" stop-color=\"#ffa313\"/></linearGradient>\n <symbol id=\"trophy\" viewBox=\"0 0 42 39\">\n  <path d=\"M11 7H3Q3 19 14 19M31 7h8Q39 19 28 19\" fill=\"none\" stroke=\"#ffd053\" stroke-width=\"3.6\" stroke-linejoin=\"round\"/>\n  <path d=\"M9 3H33Q33 21 24 24L24 29L30 31V34H12V31L18 29V24Q9 21 9 3Z\" fill=\"url(#goldCup)\"/>\n  <path d=\"M9 3H33M11 36H31\" stroke=\"#ffdfa1\" stroke-width=\"3\" stroke-linecap=\"round\"/>\n  <path d=\"M17 8v10m8-10v10m-8-5h8\" stroke=\"#ac4913\" stroke-width=\"2.8\"/>\n </symbol>\n</defs></svg>\n<div id=\"gridView\" hidden>\n<button id=\"back\">‹ В МЕНЮ</button><span id=\"shelf\" title=\"Кубки за победу разными экипажами\"><svg aria-hidden=\"true\"><use href=\"#trophy\"/></svg><span id=\"number\"></span></span>\n<button id=\"tryCat\">Прыжок Рыжего</button>\n<button id=\"prev\" aria-label=\"Предыдущий экипаж\">‹</button><button id=\"next\" aria-label=\"Следующий экипаж\">›</button>\n<section id=\"controls\"><div id=\"driver\" class=\"heavy\" aria-live=\"polite\"></div><div id=\"trait\"></div>\n<div id=\"crewDots\" role=\"group\" aria-label=\"Выбор экипажа\"></div>\n<button id=\"raceNow\" class=\"red action heavy\">ВЫБРАТЬ И ЕХАТЬ</button>\n</section>\n</div>\n\n</main>\n","\n</body></html>\n"];
  const file=new Blob([head,'<script data-race="'+lastTape+'">',kartScript.textContent,'</scr'+'ipt>',tail],{type:'text/html;charset=utf-8'});
  const link=document.createElement('a');
  link.href=URL.createObjectURL(file);
@@ -12241,6 +12440,7 @@ function gateLine(p){
   if(!g.outcome&&g.age<(bricks?1.46:1.08)){
    text=palm?'Прихлопну!':boot?'Топну сейчас!':roll?(g.side>0?'Лови справа!':'Лови слева!'):bricks?(g.lap?'Груз пошёл!':'Лови кирпичи!'):jet?(g.lap?'Ещё душ?':'Сейчас смою!'):
     g.lap?'Вижу, Михалыч!':'Стой, Михалыч!';
+   if(g.fierce)text=palm?'Достану!':boot?'Затопчу!':jet?'Смою!':bricks?'Берегись!':roll?text:'Не уйдёшь!';
   }
   if(line?.role==='boss'&&line.actor===g)text=line.clip.text;
  }
@@ -12252,6 +12452,7 @@ function gateLine(p){
   setLabel(box,text);
   box.classList.toggle('reply',!!reply);
   box.classList.toggle('kitten',!!reply&&line.role==='cat');
+  box.classList.toggle('furious',!reply&&(g.wipe||g.fierce&&g.outcome!=='hit'));
  }
 }
 function timingHud(p,rank){
@@ -12491,7 +12692,7 @@ function begin(){
  viewing=-1;ui.gridView.hidden=true;ui.sound.hidden=false;ui.award.hidden=true;
  foremanVoice.stop();openSound();clearInput();
  const seed=ghost?ghost.tape.seed:nextRaceSeed();
- field=makeField(false,waterMode,false,true,seed,ghost?ghost.tape.strikes:true);
+ field=makeField(false,waterMode,false,true,seed,ghost?ghost.tape.strikes:true,ghost?ghost.tape.temper:true);
  if(carry){
   field[0].fromPreview=preview;
   for(const q of field)q.spin=preview*1.65;
@@ -12625,7 +12826,7 @@ function raceCues(p,clean){
   }
   if(g.kind==='reel'&&g.age>g.wait&&abs(reelD(g))<12&&g.ticks%11===0)
    note(94,.15,.13*ramp(64,5,abs(g.s-p.s)),0,.51);
-  if(g.kind==='bricks'&&g.ticks===66)note(116,.22,.115,0,.37);
+  if(g.kind==='bricks'&&g.ticks===cargoTick(g))note(116,.22,.115,0,.37);
   if(g.playerHit===g.ticks){
    note(g.kind==='jet'?290:94,.29,.19,0,.31);
    announce((g.kind==='palm'?'ХЛОПОК':g.kind==='boot'?'ТОПОТ':g.kind==='jet'?'СТРУЯ':g.kind==='reel'?'КАТУШКА':'ГРУЗ')+'   −'+g.loss+' км/ч',.79);
